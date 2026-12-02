@@ -202,7 +202,8 @@ button,input{font:inherit}
 .section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 2px 13px}
 .section-head h3{font-size:15px;margin:0;letter-spacing:.04em}
 .section-head span{color:var(--muted);font-size:11px}
-.actions{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.actions{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+@media(max-width:900px){.actions{grid-template-columns:repeat(2,1fr)}}
 .action{padding:17px;text-align:left;border:1px solid var(--line);border-radius:16px;background:#131b29;color:var(--text);cursor:pointer;transition:.2s;min-width:0}
 .action:hover{border-color:var(--gold);transform:translateY(-2px);background:#192438}
 .action .ico{font-size:24px;display:block;margin-bottom:12px}
@@ -248,6 +249,7 @@ button,input{font:inherit}
     <button class="action" onclick="openEndpoint('/api/dudoan','Dự đoán tất cả bàn')"><span class="ico">🎯</span><b>Dự đoán tất cả bàn</b><small>Banker / Player và độ tin cậy</small></button>
     <button class="action" onclick="openEndpoint('/api/thongke','Thống kê đúng / sai')"><span class="ico">📈</span><b>Thống kê đúng / sai</b><small>Tỉ lệ chính xác và chuỗi sai</small></button>
     <button class="action" onclick="openEndpoint('/tables','Danh sách bàn')"><span class="ico">🎲</span><b>Danh sách bàn</b><small>Mã bàn và lịch sử kết quả</small></button>
+    <button class="action" onclick="showJsonLinks()"><span class="ico">🔗</span><b>Link JSON API</b><small>Lấy link thuần JSON để dùng</small></button>
   </section>
 
   <div class="section-head"><h3>🔎 TRA CỨU BÀN</h3><span>Nhập mã bàn để xem riêng</span></div>
@@ -259,7 +261,15 @@ button,input{font:inherit}
 
   <section class="result" id="result">
     <div class="result-head"><b id="resultTitle">Kết quả</b><button class="close" onclick="closeResult()">Đóng ✕</button></div>
-    <div class="pills"><span class="pill">BANKER / PLAYER</span><span class="pill">BCR ANALYTICS</span></div>
+    <div class="pills" id="resultPills">
+      <span class="pill">BANKER / PLAYER</span>
+      <span class="pill">BCR ANALYTICS</span>
+    </div>
+    <div id="resultLinkBox" style="display:none;margin:10px 0 12px;gap:8px;flex-wrap:wrap;align-items:center">
+      <input id="resultLink" readonly style="flex:1;min-width:200px;background:#0b111c;border:1px solid var(--line);border-radius:9px;padding:9px 12px;color:var(--cyan);font:12px/1.4 ui-monospace,monospace">
+      <button class="primary" style="padding:9px 14px;font-size:12px" onclick="copyResultLink()">Copy link</button>
+      <a id="resultOpen" target="_blank" class="primary" style="padding:9px 14px;font-size:12px;text-decoration:none;display:inline-flex;align-items:center">Mở JSON</a>
+    </div>
     <pre id="resultBody">Đang tải...</pre>
   </section>
   <footer class="note">BCR INTELLIGENCE · Chỉ mang tính chất tham khảo, không đảm bảo kết quả.</footer>
@@ -334,9 +344,18 @@ async function refreshStats() {
   }
 }
 
-function showResult(title, data) {
+function showResult(title, data, apiUrl) {
   $('resultTitle').textContent = title;
-  $('resultBody').textContent = JSON.stringify(data, null, 2);
+  $('resultBody').textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+  const linkBox = $('resultLinkBox');
+  if (apiUrl) {
+    const fullUrl = location.origin + apiUrl;
+    $('resultLink').value = fullUrl;
+    $('resultOpen').href = fullUrl;
+    linkBox.style.display = 'flex';
+  } else {
+    linkBox.style.display = 'none';
+  }
   $('result').classList.add('show');
   $('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -345,13 +364,48 @@ function closeResult() {
   $('result').classList.remove('show');
 }
 
+function copyResultLink() {
+  const input = $('resultLink');
+  input.select();
+  input.setSelectionRange(0, 99999);
+  navigator.clipboard.writeText(input.value).then(() => {
+    const btn = event.target;
+    const old = btn.textContent;
+    btn.textContent = 'Đã copy!';
+    setTimeout(() => btn.textContent = old, 1500);
+  }).catch(() => {
+    document.execCommand('copy');
+  });
+}
+
 async function openEndpoint(url, title) {
-  showResult(title, { status: 'loading' });
+  showResult(title, { status: 'loading' }, url);
   try {
-    showResult(title, await getJSON(url));
+    const data = await getJSON(url);
+    showResult(title, data, url);
   } catch (e) {
-    showResult(title, { success: false, error: e.message });
+    showResult(title, { success: false, error: e.message }, url);
   }
+}
+
+function showJsonLinks() {
+  const links = {
+    "Dự đoán tất cả bàn": "/api/dudoan",
+    "Thống kê đúng/sai": "/api/thongke",
+    "Danh sách bàn": "/tables",
+    "Health": "/health",
+    "Predict (tốt nhất)": "/predict",
+    "Backtest": "/backtest"
+  };
+  let text = "=== LINK JSON API ===\n\n";
+  for (const [name, path] of Object.entries(links)) {
+    text += name + ":\n" + location.origin + path + "\n\n";
+  }
+  text += "Ví dụ tra cứu 1 bàn:\n";
+  text += location.origin + "/api/dudoan?table=6\n";
+  text += location.origin + "/api/thongke?table=6\n";
+  showResult("Link JSON API", text, null);
+  $('resultLinkBox').style.display = 'none';
 }
 
 async function lookup(kind) {
@@ -361,7 +415,8 @@ async function lookup(kind) {
     return;
   }
   const path = kind === 'dudoan' ? '/api/dudoan?table=' : '/api/thongke?table=';
-  await openEndpoint(path + encodeURIComponent(id), (kind === 'dudoan' ? 'Dự đoán bàn ' : 'Thống kê bàn ') + id);
+  const fullPath = path + encodeURIComponent(id);
+  await openEndpoint(fullPath, (kind === 'dudoan' ? 'Dự đoán bàn ' : 'Thống kê bàn ') + id);
 }
 
 $('tableId').addEventListener('keydown', e => {
