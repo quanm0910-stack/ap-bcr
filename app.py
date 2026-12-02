@@ -17,7 +17,7 @@ from predictor import SmartBCRPredictor, backtest
 # ═══════════════════════════════════════════════════════
 # CONFIG
 # ═══════════════════════════════════════════════════════
-API_URL      = os.environ.get("BCR_UPSTREAM", "").strip()
+API_URL      = os.environ.get("BCR_UPSTREAM", "https://bcrsexy.onrender.com/api/baccarat")
 WINDOW_SIZE  = int(os.environ.get("BCR_WINDOW", "15"))
 CACHE_TTL    = int(os.environ.get("BCR_CACHE_TTL", "5"))
 HTTP_TIMEOUT = int(os.environ.get("BCR_HTTP_TIMEOUT", "20"))
@@ -64,7 +64,7 @@ def handle_error(e):
     if code is None or not isinstance(code, int):
         code = 500
     log.exception("Unhandled error: %s", e)
-    return jsonify({"success": False, "error": "Máy chủ đang gặp sự cố. Vui lòng thử lại.", "code": code}), code
+    return jsonify({"success": False, "error": str(e), "code": code}), code
 
 
 # ═══════════════════════════════════════════════════════
@@ -74,9 +74,6 @@ _cache = {"data": None, "ts": 0.0}
 
 
 def _fetch_tables(force: bool = False):
-    if not API_URL:
-        log.error("BCR_UPSTREAM environment variable is not configured")
-        return None, "upstream_not_configured"
     now = time.time()
     if not force and _cache["data"] is not None and (now - _cache["ts"]) < CACHE_TTL:
         return _cache["data"], "cache"
@@ -175,211 +172,174 @@ HOME_HTML = r"""<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="google" content="notranslate">
-<meta name="theme-color" content="#090b12">
-<title>BCR • Baccarat Intelligence</title>
+<title>BCR Predictor — Baccarat AI</title>
 <style>
-:root{color-scheme:dark;--bg:#090b12;--panel:#111622;--panel2:#151d2b;--line:#263247;--gold:#f5c96a;--cyan:#56d6df;--green:#45d49a;--red:#ff6b78;--muted:#8996aa;--text:#edf2fa}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% -20%,#23304a 0%,#101522 38%,var(--bg) 75%);font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);padding:22px 14px 36px}
-button,input{font:inherit}
-.wrap{width:min(1080px,100%);margin:auto}
-.top{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:24px}
-.brand{display:flex;align-items:center;gap:12px}
-.mark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(145deg,#f5d27b,#b47b2e);color:#17120a;font-size:25px;box-shadow:0 8px 28px #d9a94b33}
-.brand h1{font-size:clamp(18px,4vw,25px);margin:0;letter-spacing:.08em;font-weight:900}
-.brand p{margin:4px 0 0;color:var(--muted);font-size:12px}
-.status{display:flex;align-items:center;gap:8px;border:1px solid #285744;background:#10251f;color:#80e2b7;padding:9px 12px;border-radius:30px;font-size:12px;white-space:nowrap}
-.dot{width:7px;height:7px;background:var(--green);border-radius:50%;box-shadow:0 0 12px var(--green)}
-.hero{border:1px solid #35435a;border-radius:22px;padding:clamp(20px,4vw,32px);background:linear-gradient(120deg,#172235ed,#111724ed);box-shadow:0 18px 60px #0005;position:relative;overflow:hidden}
-.hero:after{content:"";position:absolute;width:220px;height:220px;border-radius:50%;right:-75px;top:-110px;background:#e9bb5830;filter:blur(5px)}
-.eyebrow{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:.18em;text-transform:uppercase}
-.hero h2{font-size:clamp(23px,5vw,34px);margin:10px 0 8px;line-height:1.15}
-.hero p{color:var(--muted);margin:0;max-width:620px;line-height:1.6;font-size:14px}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 25px}
-.stat,.card{background:linear-gradient(145deg,#151d2b,#101622);border:1px solid var(--line);border-radius:17px}
-.stat{padding:16px;min-width:0}
-.stat small{display:block;color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
-.stat strong{display:block;margin-top:8px;font-size:clamp(19px,4vw,25px);color:var(--gold);font-variant-numeric:tabular-nums}
-.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 2px 13px}
-.section-head h3{font-size:15px;margin:0;letter-spacing:.04em}
-.section-head span{color:var(--muted);font-size:11px}
-.actions{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
-.action{padding:17px;text-align:left;border:1px solid var(--line);border-radius:16px;background:#131b29;color:var(--text);cursor:pointer;transition:.2s;min-width:0}
-.action:hover{border-color:var(--gold);transform:translateY(-2px);background:#192438}
-.action .ico{font-size:24px;display:block;margin-bottom:12px}
-.action b{display:block;font-size:14px;margin-bottom:5px}
-.action small{color:var(--muted);font-size:11px;line-height:1.45}
-.lookup{display:flex;gap:9px;margin-top:14px}
-.lookup input{flex:1;min-width:0;background:#0b111c;border:1px solid var(--line);border-radius:12px;padding:13px 14px;color:var(--text);outline:none}
-.lookup input:focus{border-color:var(--cyan)}
-.primary{border:0;border-radius:12px;padding:0 18px;background:linear-gradient(120deg,var(--gold),#d99442);color:#17120a;font-weight:900;cursor:pointer}
-.result{display:none;margin-top:16px;border:1px solid var(--line);border-radius:17px;background:#0e1420;padding:17px}
-.result.show{display:block}
-.result-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
-.result-head b{color:var(--gold)}
-.result pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;color:#b9d7d2;font:12px/1.6 ui-monospace,monospace}
-.pills{display:flex;gap:8px;flex-wrap:wrap}
-.pill{border:1px solid var(--line);padding:7px 10px;border-radius:9px;background:#111b2a;color:var(--muted);font-size:11px}
-.close{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:9px;padding:6px 10px;cursor:pointer}
-.note{margin-top:24px;text-align:center;color:#748197;font-size:11px;line-height:1.7}
-@media(max-width:650px){body{padding:15px 12px 28px}.top{align-items:flex-start}.status{font-size:10px;padding:8px}.stats{gap:8px}.stat{padding:12px}.actions{grid-template-columns:1fr}.action{display:grid;grid-template-columns:38px 1fr;column-gap:10px;align-items:center;padding:13px}.action .ico{grid-row:span 2;margin:0}.action b{margin:0}.lookup{flex-wrap:wrap}.lookup input{flex-basis:100%}.primary{min-height:43px;flex:1}}
+  :root {
+    --bg1: #0a0e27; --bg2: #1a1f3a; --card: rgba(255,255,255,0.04);
+    --border: rgba(255,255,255,0.08); --gold: #f9d423; --red: #ff4e50;
+    --green: #10b981; --blue: #3b82f6; --purple: #a855f7;
+    --text: #e8eef2; --muted: #8899a6;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(ellipse at top, var(--bg2), var(--bg1));
+    color: var(--text); min-height: 100vh; padding: 24px 16px;
+  }
+  .container { max-width: 1100px; margin: 0 auto; }
+  header { text-align: center; margin-bottom: 32px; }
+  .logo { font-size: 3em; margin-bottom: 8px; animation: pulse 2s infinite; display: inline-block; }
+  @keyframes pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.08); } }
+  h1 {
+    font-size: 2em; font-weight: 800; margin-bottom: 6px;
+    background: linear-gradient(90deg, #f9d423, #ff4e50);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+  }
+  .sub { color: var(--muted); font-size: 0.85em; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 28px; }
+  .stat {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 16px; text-align: center; transition: all 0.25s;
+  }
+  .stat:hover { border-color: var(--gold); transform: translateY(-2px); }
+  .stat .lbl { font-size: 0.7em; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; }
+  .stat .val { font-size: 1.5em; font-weight: 700; color: var(--gold); margin-top: 6px; }
+  .sec-title { font-size: 1.1em; font-weight: 700; margin: 32px 0 16px; display: flex; align-items: center; gap: 8px; color: var(--gold); }
+  .sec-title::before { content: ""; width: 4px; height: 20px; background: linear-gradient(180deg, var(--gold), var(--red)); border-radius: 2px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+  .btn {
+    display: block; text-align: left; text-decoration: none; background: var(--card);
+    border: 1px solid var(--border); border-radius: 14px; padding: 18px;
+    color: var(--text); transition: all 0.25s; cursor: pointer; position: relative;
+  }
+  .btn:hover { border-color: var(--gold); transform: translateY(-4px); box-shadow: 0 12px 32px rgba(249,212,35,0.2); }
+  .btn .icon { font-size: 1.8em; display: block; margin-bottom: 8px; }
+  .btn .name { font-weight: 700; display: block; font-size: 1em; margin-bottom: 4px; }
+  .btn .desc { font-size: 0.8em; color: var(--muted); line-height: 1.4; margin-bottom: 10px; }
+  .btn .url { font-family: monospace; font-size: 0.7em; color: #6a8ca3; background: rgba(0,0,0,0.3); padding: 4px 8px; border-radius: 6px; display: inline-block; }
+  .btn.accent-gold { border-left: 3px solid var(--gold); }
+  .btn.accent-green { border-left: 3px solid var(--green); }
+  .btn.accent-blue { border-left: 3px solid var(--blue); }
+  .quick { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .quick input { flex: 1; min-width: 180px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; color: var(--text); font-size: 0.95em; outline: none; }
+  .quick input:focus { border-color: var(--gold); }
+  .quick button { background: linear-gradient(135deg, var(--gold), var(--red)); border: none; border-radius: 10px; padding: 12px 24px; font-weight: 700; color: #0a0e27; cursor: pointer; }
+  .panel { margin-top: 20px; background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px; display: none; }
+  .panel.show { display: block; }
+  .panel h3 { color: var(--gold); margin-bottom: 12px; font-size: 1em; }
+  pre { background: rgba(0,0,0,0.4); border-radius: 10px; padding: 14px; overflow-x: auto; font-size: 0.8em; color: #a5d6a7; line-height: 1.5; max-height: 400px; overflow-y: auto; }
+  footer { text-align: center; margin-top: 48px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.8em; line-height: 1.8; }
+  .warn { display: inline-block; background: rgba(255,78,80,0.15); border: 1px solid rgba(255,78,80,0.3); padding: 6px 12px; border-radius: 8px; color: #ff8a8c; margin-top: 12px; font-size: 0.75em; }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
-    <div class="brand"><div class="mark">♠</div><div><h1>BCR INTELLIGENCE</h1><p>Baccarat analysis dashboard</p></div></div>
-    <div class="status"><i class="dot"></i><span id="healthText">Đang kết nối</span></div>
+<div class="container">
+  <header>
+    <div class="logo">🎲</div>
+    <h1>BCR PREDICTOR</h1>
+    <p class="sub">Baccarat AI · Banker / Player Prediction</p>
   </header>
 
-  <section class="hero">
-    <div class="eyebrow">SMART ANALYTICS • BACCARAT</div>
-    <h2>Phân tích bàn chơi<br>trong một giao diện.</h2>
-    <p>Theo dõi dữ liệu Banker / Player, xem dự đoán và kiểm tra thống kê các bàn ngay trên dashboard.</p>
-  </section>
-
-  <section class="stats">
-    <div class="stat"><small>⏱ Thời gian hoạt động</small><strong id="uptime">—</strong></div>
-    <div class="stat"><small>🎰 Tổng số bàn</small><strong id="tables">—</strong></div>
-    <div class="stat"><small>💾 Bộ nhớ đệm</small><strong id="cache">—</strong></div>
-  </section>
-
-  <div class="section-head"><h3>📊 TRUNG TÂM PHÂN TÍCH</h3><span>Dữ liệu cập nhật tự động</span></div>
-  <section class="actions">
-    <button class="action" onclick="openEndpoint('/api/dudoan','Dự đoán tất cả bàn')"><span class="ico">🎯</span><b>Dự đoán tất cả bàn</b><small>Banker / Player và độ tin cậy</small></button>
-    <button class="action" onclick="openEndpoint('/api/thongke','Thống kê đúng / sai')"><span class="ico">📈</span><b>Thống kê đúng / sai</b><small>Tỉ lệ chính xác và chuỗi sai</small></button>
-    <button class="action" onclick="openEndpoint('/tables','Danh sách bàn')"><span class="ico">🎲</span><b>Danh sách bàn</b><small>Mã bàn và lịch sử kết quả</small></button>
-  </section>
-
-  <div class="section-head"><h3>🔎 TRA CỨU BÀN</h3><span>Nhập mã bàn để xem riêng</span></div>
-  <div class="lookup">
-    <input id="tableId" placeholder="Nhập mã bàn, ví dụ: 6 hoặc C12" autocomplete="off">
-    <button class="primary" onclick="lookup('dudoan')">Dự đoán</button>
-    <button class="primary" onclick="lookup('thongke')">Thống kê</button>
+  <div class="stats">
+    <div class="stat"><div class="lbl">⏱ Uptime</div><div class="val" id="uptime">—</div></div>
+    <div class="stat"><div class="lbl">🎰 Bàn</div><div class="val" id="tables">—</div></div>
+    <div class="stat"><div class="lbl">💾 Cache</div><div class="val" id="cache">—</div></div>
   </div>
 
-  <section class="result" id="result">
-    <div class="result-head"><b id="resultTitle">Kết quả</b><button class="close" onclick="closeResult()">Đóng ✕</button></div>
-    <div class="pills"><span class="pill">BANKER / PLAYER</span><span class="pill">BCR ANALYTICS</span></div>
-    <pre id="resultBody">Đang tải...</pre>
-  </section>
-  <footer class="note">BCR INTELLIGENCE · Chỉ mang tính chất tham khảo, không đảm bảo kết quả.</footer>
-</div>
-<script>
-const $ = id => document.getElementById(id);
+  <div class="sec-title">📊 Dự đoán & Thống kê</div>
+  <div class="grid">
+    <a class="btn accent-gold" href="/api/dudoan" target="_blank">
+      <span class="icon">🎯</span><span class="name">Dự đoán tất cả bàn</span>
+      <span class="desc">BANKER / PLAYER + confidence</span><span class="url">GET /api/dudoan</span>
+    </a>
+    <a class="btn accent-green" href="/api/thongke" target="_blank">
+      <span class="icon">📈</span><span class="name">Thống kê đúng/sai</span>
+      <span class="desc">Tất cả bàn, sắp theo accuracy</span><span class="url">GET /api/thongke</span>
+    </a>
+    <a class="btn accent-blue" href="/tables" target="_blank">
+      <span class="icon">🎰</span><span class="name">Danh sách bàn</span>
+      <span class="desc">ID + độ dài chuỗi kết quả</span><span class="url">GET /tables</span>
+    </a>
+  </div>
 
+  <div class="sec-title">🔍 Tra cứu bàn cụ thể</div>
+  <div class="quick">
+    <input id="tableId" placeholder="Nhập ID bàn (vd: 6, C12, 14)..." />
+    <button onclick="lookup('dudoan')">🎯 Dự đoán</button>
+    <button onclick="lookup('thongke')">📋 Thống kê</button>
+  </div>
+
+  <div class="panel" id="panel">
+    <h3 id="panelTitle">Kết quả</h3>
+    <pre id="panelBody"></pre>
+  </div>
+
+  <footer>
+    <p>Upstream: <a href="https://bcrsexy.onrender.com/api/baccarat" target="_blank" style="color:var(--gold)">bcrsexy.onrender.com</a></p>
+    <p class="warn">⚠️ Chỉ dùng tham khảo — không đảm bảo thắng.</p>
+  </footer>
+</div>
+
+<script>
 function fmtUptime(s) {
   s = Math.floor(s || 0);
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h ? h + 'h ' + m + 'm' : m + 'm ' + (s % 60) + 's';
-}
-
-function setStatus(ok, text) {
-  const el = $('healthText');
-  const box = el.parentElement;
-  const dot = document.querySelector('.dot');
-  el.textContent = text;
-  if (ok) {
-    box.style.borderColor = '#285744';
-    box.style.background = '#10251f';
-    box.style.color = '#80e2b7';
-    if (dot) {
-      dot.style.background = 'var(--green)';
-      dot.style.boxShadow = '0 0 12px var(--green)';
-    }
-  } else {
-    box.style.borderColor = '#7a3b3b';
-    box.style.background = '#2a1515';
-    box.style.color = '#ff8a8a';
-    if (dot) {
-      dot.style.background = 'var(--red)';
-      dot.style.boxShadow = '0 0 12px var(--red)';
-    }
-  }
-}
-
-async function getJSON(url) {
-  const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
-  let j;
-  try { j = await r.json(); } catch (_) {
-    throw Error('Máy chủ trả về dữ liệu không hợp lệ');
-  }
-  if (!r.ok || j.success === false) {
-    throw Error(j.error || 'Không thể tải dữ liệu');
-  }
-  return j;
+  return h > 0 ? h + "h " + m + "m" : m + "m " + (s % 60) + "s";
 }
 
 async function refreshStats() {
-  let health = null;
   try {
-    health = await getJSON('/health');
-    $('uptime').textContent = fmtUptime(health.uptime);
-    $('cache').textContent = health.cache_age == null ? '—' : health.cache_age + 's';
+    const hRes = await fetch("/health");
+    const h = await hRes.json();
+    document.getElementById("uptime").textContent = fmtUptime(h.uptime);
+    document.getElementById("cache").textContent = (h.cache_age !== null && h.cache_age !== undefined) ? h.cache_age + "s" : "—";
+
+    // Lấy tables riêng, không để lỗi tables làm hỏng uptime
+    try {
+      const tRes = await fetch("/tables");
+      const t = await tRes.json();
+      if (t.success) {
+        document.getElementById("tables").textContent = t.count || 0;
+      } else {
+        document.getElementById("tables").textContent = h.cached_tables || "—";
+      }
+    } catch (e) {
+      document.getElementById("tables").textContent = h.cached_tables || "—";
+    }
   } catch (e) {
-    $('uptime').textContent = '—';
-    $('cache').textContent = '—';
-    setStatus(false, 'Đang gián đoạn');
-    return;
-  }
-
-  // Nếu upstream chưa cấu hình
-  if (health.upstream_configured === false) {
-    $('tables').textContent = '—';
-    setStatus(false, 'Thiếu BCR_UPSTREAM');
-    return;
-  }
-
-  // Thử lấy tables
-  try {
-    const t = await getJSON('/tables');
-    $('tables').textContent = t.count ?? health.cached_tables ?? 0;
-    setStatus(true, 'Hệ thống hoạt động');
-  } catch (e) {
-    $('tables').textContent = health.cached_tables ?? '—';
-    // Vẫn coi là hoạt động nếu health ok, chỉ tables lỗi tạm thời
-    setStatus(true, 'Hệ thống hoạt động');
-  }
-}
-
-function showResult(title, data) {
-  $('resultTitle').textContent = title;
-  $('resultBody').textContent = JSON.stringify(data, null, 2);
-  $('result').classList.add('show');
-  $('result').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-}
-
-function closeResult() {
-  $('result').classList.remove('show');
-}
-
-async function openEndpoint(url, title) {
-  showResult(title, { status: 'loading' });
-  try {
-    showResult(title, await getJSON(url));
-  } catch (e) {
-    showResult(title, { success: false, error: e.message });
+    document.getElementById("uptime").textContent = "—";
+    document.getElementById("tables").textContent = "—";
+    document.getElementById("cache").textContent = "—";
   }
 }
 
 async function lookup(kind) {
-  const id = $('tableId').value.trim();
-  if (!id) {
-    $('tableId').focus();
-    return;
-  }
-  const path = kind === 'dudoan' ? '/api/dudoan?table=' : '/api/thongke?table=';
-  await openEndpoint(path + encodeURIComponent(id), (kind === 'dudoan' ? 'Dự đoán bàn ' : 'Thống kê bàn ') + id);
+  const id = document.getElementById("tableId").value.trim().toUpperCase();
+  if (!id) { alert("Vui lòng nhập ID bàn"); return; }
+  const urls = {
+    dudoan:  "/api/dudoan?table=" + encodeURIComponent(id),
+    thongke: "/api/thongke?table=" + encodeURIComponent(id)
+  };
+  const panel = document.getElementById("panel");
+  const body = document.getElementById("panelBody");
+  document.getElementById("panelTitle").textContent = "Kết quả: " + id;
+  body.textContent = "⏳ Đang tải...";
+  panel.classList.add("show");
+  try {
+    const r = await fetch(urls[kind]);
+    const j = await r.json();
+    body.textContent = JSON.stringify(j, null, 2);
+  } catch (e) { body.textContent = "❌ Lỗi: " + e.message; }
 }
 
-$('tableId').addEventListener('keydown', e => {
-  if (e.key === 'Enter') lookup('dudoan');
+document.getElementById("tableId").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") lookup("dudoan");
 });
 
 refreshStats();
-setInterval(refreshStats, 15000);
+setInterval(refreshStats, 10000);
 </script>
 </body>
 </html>
@@ -403,7 +363,6 @@ def health():
         "cached_tables": len(_cache["data"]) if _cache["data"] else 0,
         "cache_age": int(time.time() - _cache["ts"]) if _cache["ts"] else None,
         "upstream_configured": upstream_ok,
-        "message": None if upstream_ok else "BCR_UPSTREAM chưa được cấu hình",
     })
 
 
@@ -416,10 +375,11 @@ def warmup():
 def list_tables():
     tables, src = _fetch_tables()
     if tables is None:
-        msg = "Chưa cấu hình BCR_UPSTREAM trên server" if src == "upstream_not_configured" else src
+        msg = "Không kết nối được upstream" if "error:" in str(src) else src
         return jsonify({"success": False, "error": msg}), 502
     return jsonify({
         "success": True,
+        "source": src,
         "count": len(tables),
         "data": [
             {
@@ -437,8 +397,7 @@ def list_tables():
 def api_dudoan():
     tables, src = _fetch_tables()
     if tables is None:
-        msg = "Chưa cấu hình BCR_UPSTREAM trên server" if src == "upstream_not_configured" else src
-        return jsonify({"success": False, "error": msg}), 502
+        return jsonify({"success": False, "error": src}), 502
 
     table_q = request.args.get("table")
     if table_q:
@@ -474,7 +433,7 @@ def api_dudoan():
             "probP":      prob_p,
         })
 
-    return _json_response({"success": True, "count": len(out), "data": out})
+    return _json_response({"success": True, "source": src, "count": len(out), "data": out})
 
 
 # ─── /api/thongke ───────────────────────────────────────
@@ -482,8 +441,7 @@ def api_dudoan():
 def api_thongke():
     tables, src = _fetch_tables()
     if tables is None:
-        msg = "Chưa cấu hình BCR_UPSTREAM trên server" if src == "upstream_not_configured" else src
-        return jsonify({"success": False, "error": msg}), 502
+        return jsonify({"success": False, "error": src}), 502
 
     table_q = request.args.get("table")
     if table_q:
@@ -522,6 +480,7 @@ def api_thongke():
 
     result = {
         "success": True,
+        "source": src,
         "data": stats,
     }
     return _json_response(result)
@@ -545,8 +504,7 @@ def predict():
         window_size = int(request.args.get("window_size", WINDOW_SIZE))
         tables, src = _fetch_tables()
         if tables is None:
-            msg = "Chưa cấu hình BCR_UPSTREAM trên server" if src == "upstream_not_configured" else src
-            return jsonify({"success": False, "error": msg}), 502
+            return jsonify({"success": False, "error": src}), 502
         source = src
 
         if table_q:
@@ -573,6 +531,7 @@ def predict():
     return _json_response({
         "success": True,
         "table": table_name,
+        "source": source,
         "history_length": len(seq),
         "last_5": seq[-5:],
         "prediction": out["rec"],
@@ -596,8 +555,7 @@ def backtest_route():
 
     tables, src = _fetch_tables()
     if tables is None:
-        msg = "Chưa cấu hình BCR_UPSTREAM trên server" if src == "upstream_not_configured" else src
-        return jsonify({"success": False, "error": msg}), 502
+        return jsonify({"success": False, "error": src}), 502
 
     table_q = request.args.get("table")
     top_q = request.args.get("top")
@@ -609,7 +567,7 @@ def backtest_route():
         res = backtest(match.get("result", ""))
         if not res:
             return jsonify({"success": False, "error": "Bàn quá ngắn"}), 400
-        return _json_response({"success": True, "table": match.get("table"), **res})
+        return _json_response({"success": True, "source": src, "table": match.get("table"), **res})
 
     results = []
     for t in tables:
@@ -622,7 +580,7 @@ def backtest_route():
         try: results = results[: max(1, int(top_q))]
         except ValueError: pass
 
-    return _json_response({"success": True, "count": len(results), "results": results})
+    return _json_response({"success": True, "source": src, "count": len(results), "results": results})
 
 
 # ═══════════════════════════════════════════════════════
@@ -630,5 +588,5 @@ def backtest_route():
 # ═══════════════════════════════════════════════════════
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    log.info("Starting BCR API on port %d", port)
+    log.info("Starting BCR API on port %d (upstream=%s)", port, API_URL)
     app.run(host="0.0.0.0", port=port, debug=False)
