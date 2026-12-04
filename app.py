@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 BCR Baccarat Predictor API — 1 file duy nhất
-Giao diện dashboard + API JSON (Chống lỗi Google Dịch)
+Giao diện dashboard đầy đủ + Thống kê từng tay của từng bàn + API JSON (Chống lỗi Google Dịch)
 """
 
 import os
@@ -153,6 +153,92 @@ def _thongke_for_seq(seq):
     return correct, wrong, total, max_streak
 
 
+def _history_for_seq(seq, window_size=WINDOW_SIZE):
+    """Tạo lịch sử đối chiếu chi tiết từng tay (ván) cho 1 bàn"""
+    if len(seq) < 2:
+        return None
+
+    warmup = min(10, len(seq) - 1)
+    pred = SmartBCRPredictor(window_size=window_size)
+    pred.load_history(seq[:warmup])
+
+    hands = []
+    correct_count = 0
+    wrong_count = 0
+    total_eval = 0
+    win_streak = 0
+    max_win_streak = 0
+    lose_streak = 0
+    max_lose_streak = 0
+    banker_pred_count = 0
+    banker_hit_count = 0
+
+    for i in range(warmup, len(seq)):
+        out = pred.predict()
+        actual = seq[i]
+        rec = out["rec"]  # "B" hoặc "P"
+
+        if rec == "B":
+            banker_pred_count += 1
+            if actual == "B":
+                banker_hit_count += 1
+
+        if actual == "T":
+            is_correct = None
+        else:
+            total_eval += 1
+            is_correct = (rec == actual)
+            if is_correct:
+                correct_count += 1
+                win_streak += 1
+                lose_streak = 0
+                if win_streak > max_win_streak:
+                    max_win_streak = win_streak
+            else:
+                wrong_count += 1
+                lose_streak += 1
+                win_streak = 0
+                if lose_streak > max_lose_streak:
+                    max_lose_streak = lose_streak
+
+        hands.append({
+            "van": i + 1,
+            "du_doan": "BANKER" if rec == "B" else "PLAYER",
+            "du_doan_code": rec,
+            "ket_qua": "BANKER" if actual == "B" else ("PLAYER" if actual == "P" else "TIE"),
+            "ket_qua_code": actual,
+            "dung": is_correct,
+            "conf": _round(out["conf"] * 100),
+            "probB": _round(out["probB"] * 100),
+            "probP": _round(out["probP"] * 100),
+        })
+        pred.add_result(actual)
+
+    next_pred = pred.predict()
+    hands.reverse()  # Ván mới nhất lên đầu
+
+    return {
+        "total_hands": len(seq),
+        "evaluated_hands": total_eval,
+        "correct": correct_count,
+        "wrong": wrong_count,
+        "accuracy": _round((correct_count / total_eval * 100) if total_eval else 0, 1),
+        "banker_hits": banker_hit_count,
+        "banker_total": banker_pred_count,
+        "max_win_streak": max_win_streak,
+        "max_lose_streak": max_lose_streak,
+        "recent_14": seq[-14:],
+        "next_prediction": {
+            "du_doan": "BANKER" if next_pred["rec"] == "B" else "PLAYER",
+            "code": next_pred["rec"],
+            "conf": _round(next_pred["conf"] * 100),
+            "probB": _round(next_pred["probB"] * 100),
+            "probP": _round(next_pred["probP"] * 100),
+        },
+        "hands": hands,
+    }
+
+
 def _json_response(data):
     """Hàm bọc ép trình duyệt và Google Dịch không được tự ý bóp méo key JSON"""
     return Response(
@@ -166,7 +252,7 @@ def _json_response(data):
 
 
 # ═══════════════════════════════════════════════════════
-# GIAO DIỆN HTML (DASHBOARD)
+# GIAO DIỆN HTML (DASHBOARD HOÀN CHỈNH)
 # ═══════════════════════════════════════════════════════
 HOME_HTML = r"""<!DOCTYPE html>
 <html lang="vi">
@@ -174,76 +260,381 @@ HOME_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="google" content="notranslate">
-<meta name="theme-color" content="#090b12">
+<meta name="theme-color" content="#0b0b0e">
 <title>BCR • Baccarat Intelligence</title>
 <style>
-:root{color-scheme:dark;--bg:#090b12;--panel:#111622;--panel2:#151d2b;--line:#263247;--gold:#f5c96a;--cyan:#56d6df;--green:#45d49a;--red:#ff6b78;--muted:#8996aa;--text:#edf2fa}
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% -20%,#23304a 0%,#101522 38%,var(--bg) 75%);font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--text);padding:22px 14px 36px}
-button,input{font:inherit}
-.wrap{width:min(1080px,100%);margin:auto}
-.top{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:24px}
-.brand{display:flex;align-items:center;gap:12px}
-.mark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(145deg,#f5d27b,#b47b2e);color:#17120a;font-size:25px;box-shadow:0 8px 28px #d9a94b33}
-.brand h1{font-size:clamp(18px,4vw,25px);margin:0;letter-spacing:.08em;font-weight:900}
-.brand p{margin:4px 0 0;color:var(--muted);font-size:12px}
-.status{display:flex;align-items:center;gap:8px;border:1px solid #285744;background:#10251f;color:#80e2b7;padding:9px 12px;border-radius:30px;font-size:12px;white-space:nowrap}
-.dot{width:7px;height:7px;background:var(--green);border-radius:50%;box-shadow:0 0 12px var(--green)}
-.hero{border:1px solid #35435a;border-radius:22px;padding:clamp(20px,4vw,32px);background:linear-gradient(120deg,#172235ed,#111724ed);box-shadow:0 18px 60px #0005;position:relative;overflow:hidden}
-.hero:after{content:"";position:absolute;width:220px;height:220px;border-radius:50%;right:-75px;top:-110px;background:#e9bb5830;filter:blur(5px)}
-.eyebrow{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:.18em;text-transform:uppercase}
-.hero h2{font-size:clamp(23px,5vw,34px);margin:10px 0 8px;line-height:1.15}
-.hero p{color:var(--muted);margin:0;max-width:620px;line-height:1.6;font-size:14px}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0 25px}
-.stat,.card{background:linear-gradient(145deg,#151d2b,#101622);border:1px solid var(--line);border-radius:17px}
-.stat{padding:16px;min-width:0}
-.stat small{display:block;color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
-.stat strong{display:block;margin-top:8px;font-size:clamp(19px,4vw,25px);color:var(--gold);font-variant-numeric:tabular-nums}
-.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 2px 13px}
-.section-head h3{font-size:15px;margin:0;letter-spacing:.04em}
+:root{
+  color-scheme:dark;
+  --bg:#0b0b0e;
+  --panel:#131318;
+  --panel2:#1a1a21;
+  --panel3:#22222b;
+  --line:#292934;
+  --gold:#ebd094;
+  --gold-strong:#e6b85c;
+  --cyan:#56d6df;
+  --green:#34c77b;
+  --red:#ef5350;
+  --banker:#d9534f;
+  --banker-bg:rgba(217,83,79,.16);
+  --banker-bd:rgba(217,83,79,.42);
+  --player:#3b82f6;
+  --player-bg:rgba(59,130,246,.16);
+  --player-bd:rgba(59,130,246,.42);
+  --tie:#22c55e;
+  --tie-bg:rgba(34,197,94,.16);
+  --muted:#8d8d9c;
+  --text:#f2f2f6;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{
+  margin:0;
+  min-height:100vh;
+  background:radial-gradient(ellipse at 50% -15%,#221f19 0%,#101015 35%,var(--bg) 72%);
+  font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  color:var(--text);
+  padding:16px 12px 42px;
+}
+button,input,select{font:inherit}
+.wrap{width:min(760px,100%);margin:auto}
+
+/* Header */
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+.brand{display:flex;align-items:center;gap:11px}
+.mark{
+  width:44px;height:44px;border-radius:14px;display:grid;place-items:center;
+  background:linear-gradient(145deg,#f3d078,#b47b2e);color:#17120a;font-size:22px;font-weight:900;
+  box-shadow:0 8px 24px rgba(217,169,75,.25);
+}
+.brand h1{font-size:clamp(17px,4vw,22px);margin:0;letter-spacing:.06em;font-weight:900;color:var(--text)}
+.brand p{margin:3px 0 0;color:var(--muted);font-size:12px}
+.status{
+  display:flex;align-items:center;gap:7px;
+  border:1px solid #285744;background:#10251f;color:#80e2b7;
+  padding:8px 12px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap;
+}
+.dot{width:7px;height:7px;background:var(--green);border-radius:50%;box-shadow:0 0 10px var(--green)}
+
+/* Hero Banner */
+.hero{
+  border:1px solid #353129;border-radius:20px;padding:20px 18px;
+  background:linear-gradient(130deg,#1a1815,#121217);
+  box-shadow:0 16px 48px rgba(0,0,0,.45);position:relative;overflow:hidden;
+}
+.hero:after{
+  content:"";position:absolute;width:190px;height:190px;border-radius:50%;
+  right:-65px;top:-95px;background:rgba(235,208,148,.14);filter:blur(8px);
+}
+.eyebrow{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:.16em;text-transform:uppercase}
+.hero h2{font-size:clamp(21px,4.8vw,29px);margin:8px 0 6px;line-height:1.18}
+.hero p{color:var(--muted);margin:0;max-width:580px;line-height:1.55;font-size:13px}
+
+/* 3 Stats */
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0 20px}
+.stat{
+  background:linear-gradient(145deg,var(--panel2),var(--panel));
+  border:1px solid var(--line);border-radius:16px;padding:13px 12px;min-width:0;
+}
+.stat small{display:block;color:var(--muted);font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.stat strong{display:block;margin-top:6px;font-size:clamp(18px,4vw,23px);color:var(--gold);font-variant-numeric:tabular-nums}
+
+/* Section Headers */
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:22px 2px 11px}
+.section-head h3{font-size:14px;margin:0;letter-spacing:.04em;font-weight:800;text-transform:uppercase}
 .section-head span{color:var(--muted);font-size:11px}
-.actions{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-@media(max-width:900px){.actions{grid-template-columns:repeat(2,1fr)}}
-.action{padding:17px;text-align:left;border:1px solid var(--line);border-radius:16px;background:#131b29;color:var(--text);cursor:pointer;transition:.2s;min-width:0}
-.action:hover{border-color:var(--gold);transform:translateY(-2px);background:#192438}
-.action .ico{font-size:24px;display:block;margin-bottom:12px}
-.action b{display:block;font-size:14px;margin-bottom:5px}
-.action small{color:var(--muted);font-size:11px;line-height:1.45}
-.lookup{display:flex;gap:9px;margin-top:14px}
-.lookup input{flex:1;min-width:0;background:#0b111c;border:1px solid var(--line);border-radius:12px;padding:13px 14px;color:var(--text);outline:none}
-.lookup input:focus{border-color:var(--cyan)}
-.primary{border:0;border-radius:12px;padding:0 18px;background:linear-gradient(120deg,var(--gold),#d99442);color:#17120a;font-weight:900;cursor:pointer}
-.result{display:none;margin-top:16px;border:1px solid var(--line);border-radius:17px;background:#0e1420;padding:17px}
+
+/* THỐNG KÊ TỪNG TAY CỦA TỪNG BÀN */
+.hand-tracker{
+  background:var(--panel);border:1px solid var(--line);
+  border-radius:20px;padding:14px;margin-bottom:20px;
+}
+.table-picker{
+  display:flex;align-items:center;gap:8px;margin-bottom:12px;
+}
+.table-picker select{
+  flex:1;min-width:0;background:var(--panel2);color:var(--text);
+  border:1px solid var(--line);border-radius:11px;padding:9px 11px;
+  font-size:13px;font-weight:700;outline:none;
+}
+.table-picker select:focus{border-color:var(--gold)}
+.mini-btn{
+  background:var(--panel2);border:1px solid var(--line);color:var(--gold);
+  border-radius:11px;padding:9px 12px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;
+}
+.mini-btn:active{transform:scale(.97)}
+
+/* 14 ván gần */
+.recent-strip{
+  background:var(--panel2);border:1px solid var(--line);
+  border-radius:16px;padding:12px;margin-bottom:11px;
+}
+.recent-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
+.recent-lbl{font-size:10.5px;font-weight:800;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
+.beads{display:flex;align-items:center;gap:4px;overflow-x:auto}
+.beads::-webkit-scrollbar{display:none}
+.bead{
+  width:20px;height:20px;border-radius:50%;flex:0 0 20px;
+  display:grid;place-items:center;font-size:9.5px;font-weight:800;
+  border:1.5px solid transparent;
+}
+.bead.B{background:#2d1618;border-color:#7d3338;color:#f3a6a8}
+.bead.P{background:#152033;border-color:#2f538a;color:#9cc2ff}
+.bead.T{background:#14291d;border-color:#2e6f48;color:#8ee6b0}
+.bead.last{box-shadow:0 0 0 2px var(--gold)}
+.signal-line{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding-top:8px;border-top:1px solid rgba(255,255,255,.05);
+}
+.signal-txt{font-size:13px;font-weight:700;color:var(--text)}
+.signal-txt span{color:var(--gold)}
+
+/* Tab Bảng cầu / Lịch sử */
+.sub-tabs{
+  display:grid;grid-template-columns:1fr 1fr;gap:6px;
+  background:var(--panel2);border:1px solid var(--line);
+  border-radius:14px;padding:4px;margin-bottom:12px;
+}
+.sub-tab{
+  border:1px solid transparent;background:transparent;color:var(--muted);
+  border-radius:10px;padding:9px;font-size:13px;font-weight:700;cursor:pointer;
+  transition:.15s;
+}
+.sub-tab.active{
+  background:var(--panel3);border-color:#444454;color:var(--text);
+}
+
+/* Box Lịch sử dự đoán */
+.hist-box{
+  background:var(--panel2);border:1px solid var(--line);
+  border-radius:16px;padding:13px;
+}
+.hist-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.hist-head h4{margin:0;font-size:15px;font-weight:800}
+.tbl-chip{
+  background:var(--panel3);border:1px solid var(--line);
+  padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:800;color:var(--text);
+}
+
+.acc-card{
+  display:flex;align-items:center;gap:14px;
+  background:var(--panel);border:1px solid var(--line);
+  border-radius:14px;padding:12px 14px;margin-bottom:9px;
+}
+.ring-wrap{position:relative;width:50px;height:50px;flex:0 0 50px}
+.ring-wrap svg{width:50px;height:50px;transform:rotate(-90deg)}
+.ring-bg{fill:none;stroke:#2c2c37;stroke-width:5.5}
+.ring-fg{fill:none;stroke:var(--gold);stroke-width:5.5;stroke-linecap:round;transition:stroke-dashoffset .35s}
+.ring-pct{position:absolute;inset:0;display:grid;place-items:center;font-size:10.5px;font-weight:800;color:var(--gold)}
+.acc-info small{display:block;font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:3px}
+.acc-info strong{font-size:22px;font-weight:900;color:var(--gold)}
+
+.metric-2{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:12px}
+.m-box{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:11px 13px}
+.m-box small{display:block;font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:4px}
+.m-box strong{font-size:16.5px;font-weight:800;color:var(--text)}
+
+.t-head{
+  display:grid;grid-template-columns:1fr 1.15fr 1.15fr .7fr;
+  padding:7px 4px;border-bottom:1px solid var(--line);
+  font-size:10.5px;font-weight:800;color:var(--muted);text-transform:uppercase;
+}
+.t-head div:nth-child(2),.t-head div:nth-child(3){text-align:center}
+.t-head div:last-child{text-align:right}
+.t-list{max-height:360px;overflow-y:auto}
+.t-row{
+  display:grid;grid-template-columns:1fr 1.15fr 1.15fr .7fr;
+  align-items:center;padding:10px 4px;border-bottom:1px solid rgba(255,255,255,.04);
+}
+.t-row:last-child{border-bottom:none}
+.van-t{font-size:13px;font-weight:800}
+.van-s{font-size:10.5px;color:var(--muted);margin-top:2px}
+.p-cell{display:flex;justify-content:center}
+.side-pill{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:700;min-width:84px;justify-content:center;
+}
+.side-pill.B{background:var(--banker-bg);border:1px solid var(--banker-bd);color:#f3a3a0}
+.side-pill.P{background:var(--player-bg);border:1px solid var(--player-bd);color:#93c5fd}
+.side-pill.T{background:var(--tie-bg);border:1px solid rgba(34,197,94,.4);color:#86efac}
+.s-dot{width:12px;height:12px;border-radius:50%;display:grid;place-items:center;font-size:7.5px;font-weight:900;color:#fff}
+.side-pill.B .s-dot{background:var(--banker)}
+.side-pill.P .s-dot{background:var(--player)}
+.side-pill.T .s-dot{background:var(--tie)}
+.c-cell{display:flex;justify-content:flex-end}
+.chk{width:26px;height:26px;border-radius:7px;display:grid;place-items:center;font-size:13px;font-weight:900;color:#fff}
+.chk.win{background:var(--green)}
+.chk.lose{background:var(--red)}
+.chk.tie{background:#4b5563;font-size:10px}
+
+/* Bảng cầu mini */
+.road-wrap{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:10px;overflow-x:auto}
+.road-grid{display:grid;grid-template-rows:repeat(6,28px);grid-auto-flow:column;grid-auto-columns:28px;gap:4px;min-width:max-content}
+.r-cell{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:900;border:1.5px solid transparent}
+.r-cell.B{background:#34181a;border-color:#9b3b41;color:#ff9e9e}
+.r-cell.P{background:#16253d;border-color:#3867ad;color:#9ec5ff}
+.r-cell.T{background:#163021;border-color:#328253;color:#8ef0b5}
+.r-cell.empty{background:#181820;border-color:#24242e}
+
+/* TRUNG TÂM PHÂN TÍCH */
+.actions{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+@media(max-width:600px){.actions{grid-template-columns:1fr}}
+.action{
+  display:grid;grid-template-columns:38px 1fr;column-gap:11px;align-items:center;
+  padding:14px;text-align:left;border:1px solid var(--line);border-radius:16px;
+  background:var(--panel);color:var(--text);cursor:pointer;transition:.18s;
+}
+.action:hover{border-color:var(--gold);background:var(--panel2)}
+.action .ico{grid-row:span 2;font-size:23px;text-align:center}
+.action b{display:block;font-size:14px;margin-bottom:3px}
+.action small{color:var(--muted);font-size:11.5px}
+
+/* TRA CỨU BÀN */
+.lookup{display:flex;gap:8px;flex-wrap:wrap}
+.lookup input{
+  flex:1 1 100%;background:var(--panel);border:1px solid var(--line);
+  border-radius:12px;padding:12px 14px;color:var(--text);outline:none;font-size:13.5px;
+}
+.lookup input:focus{border-color:var(--gold)}
+.primary{
+  flex:1;min-height:43px;border:0;border-radius:12px;padding:0 16px;
+  background:linear-gradient(120deg,var(--gold),var(--gold-strong));
+  color:#17120a;font-weight:900;font-size:13.5px;cursor:pointer;
+}
+
+/* KHUNG KẾT QUẢ JSON */
+.result{display:none;margin-top:14px;border:1px solid var(--line);border-radius:17px;background:var(--panel);padding:15px}
 .result.show{display:block}
-.result-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
-.result-head b{color:var(--gold)}
-.result pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;color:#b9d7d2;font:12px/1.6 ui-monospace,monospace}
-.pills{display:flex;gap:8px;flex-wrap:wrap}
-.pill{border:1px solid var(--line);padding:7px 10px;border-radius:9px;background:#111b2a;color:var(--muted);font-size:11px}
-.close{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:9px;padding:6px 10px;cursor:pointer}
-.note{margin-top:24px;text-align:center;color:#748197;font-size:11px;line-height:1.7}
-@media(max-width:650px){body{padding:15px 12px 28px}.top{align-items:flex-start}.status{font-size:10px;padding:8px}.stats{gap:8px}.stat{padding:12px}.actions{grid-template-columns:1fr}.action{display:grid;grid-template-columns:38px 1fr;column-gap:10px;align-items:center;padding:13px}.action .ico{grid-row:span 2;margin:0}.action b{margin:0}.lookup{flex-wrap:wrap}.lookup input{flex-basis:100%}.primary{min-height:43px;flex:1}}
+.result-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
+.result-head b{color:var(--gold);font-size:14px}
+.result pre{
+  margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;
+  background:#0d0d11;border:1px solid var(--line);border-radius:11px;padding:11px;
+  color:#cbd5e1;font:11.5px/1.55 ui-monospace,monospace;
+}
+.pills{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:9px}
+.pill{border:1px solid var(--line);padding:5px 9px;border-radius:8px;background:var(--panel2);color:var(--muted);font-size:10.5px;font-weight:700}
+.close{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:8px;padding:5px 9px;cursor:pointer;font-size:12px}
+
+.note{margin-top:24px;text-align:center;color:#748197;font-size:11px;line-height:1.6}
+.hidden{display:none!important}
 </style>
 </head>
 <body>
 <div class="wrap">
+  <!-- 1. HEADER -->
   <header class="top">
-    <div class="brand"><div class="mark">♠</div><div><h1>BCR INTELLIGENCE</h1><p>Baccarat analysis dashboard</p></div></div>
-    <div class="status"><i class="dot"></i><span id="healthText">Đang kết nối</span></div>
+    <div class="brand">
+      <div class="mark">♠</div>
+      <div>
+        <h1>BCR INTELLIGENCE</h1>
+        <p>Baccarat analysis dashboard</p>
+      </div>
+    </div>
+    <div class="status"><i class="dot" id="dot"></i><span id="healthText">Đang kết nối</span></div>
   </header>
 
+  <!-- 2. HERO BANNER -->
   <section class="hero">
     <div class="eyebrow">SMART ANALYTICS • BACCARAT</div>
     <h2>Phân tích bàn chơi<br>trong một giao diện.</h2>
-    <p>Theo dõi dữ liệu Banker / Player, xem dự đoán và kiểm tra thống kê các bàn ngay trên dashboard.</p>
+    <p>Theo dõi dữ liệu Banker / Player, xem dự đoán và kiểm tra thống kê từng tay của các bàn ngay trên dashboard.</p>
   </section>
 
+  <!-- 3. 3 Ô THỐNG KÊ -->
   <section class="stats">
     <div class="stat"><small>⏱ Thời gian hoạt động</small><strong id="uptime">—</strong></div>
     <div class="stat"><small>🎰 Tổng số bàn</small><strong id="tables">—</strong></div>
     <div class="stat"><small>💾 Bộ nhớ đệm</small><strong id="cache">—</strong></div>
   </section>
 
+  <!-- 4. THỐNG KÊ TỪNG TAY CỦA TỪNG BÀN -->
+  <div class="section-head">
+    <h3>📋 THỐNG KÊ TỪNG TAY THEO BÀN</h3>
+    <span>Đối chiếu từng ván</span>
+  </div>
+  <section class="hand-tracker">
+    <div class="table-picker">
+      <select id="tableSelect" onchange="onSelectTable(this.value)">
+        <option value="">Đang tải danh sách bàn...</option>
+      </select>
+      <button class="mini-btn" onclick="refreshAll(true)">↻ Làm mới</button>
+    </div>
+
+    <!-- 14 ván gần -->
+    <div class="recent-strip">
+      <div class="recent-row-top">
+        <span class="recent-lbl">14 VÁN GẦN</span>
+        <div class="beads" id="recentBeads"></div>
+      </div>
+      <div class="signal-line">
+        <div class="signal-txt" id="signalText">Đang phân tích cầu...</div>
+        <span class="side-pill B" id="nextBadge">—</span>
+      </div>
+    </div>
+
+    <!-- Chuyển Bảng cầu / Lịch sử -->
+    <div class="sub-tabs">
+      <button class="sub-tab" id="btnTabCau" onclick="switchSubTab('cau')">⊞ Bảng cầu</button>
+      <button class="sub-tab active" id="btnTabHist" onclick="switchSubTab('hist')">🕒 Lịch sử</button>
+    </div>
+
+    <!-- Khung Lịch sử dự đoán -->
+    <div class="hist-box" id="boxHist">
+      <div class="hist-head">
+        <h4>Lịch sử dự đoán</h4>
+        <span class="tbl-chip" id="chipHist">—</span>
+      </div>
+
+      <div class="acc-card">
+        <div class="ring-wrap">
+          <svg viewBox="0 0 60 60">
+            <circle class="ring-bg" cx="30" cy="30" r="24"></circle>
+            <circle class="ring-fg" id="accRing" cx="30" cy="30" r="24"
+                    stroke-dasharray="150.8" stroke-dashoffset="150.8"></circle>
+          </svg>
+          <div class="ring-pct" id="accPct">0%</div>
+        </div>
+        <div class="acc-info">
+          <small>DỰ ĐOÁN ĐÚNG</small>
+          <strong id="accFrac">0/0</strong>
+        </div>
+      </div>
+
+      <div class="metric-2">
+        <div class="m-box">
+          <small>MỐC BANKER</small>
+          <strong id="bankerStat">0/0</strong>
+        </div>
+        <div class="m-box">
+          <small>CHUỖI ĐÚNG DÀI NHẤT</small>
+          <strong id="streakStat">0 ván</strong>
+        </div>
+      </div>
+
+      <div class="t-head">
+        <div>VÁN</div>
+        <div>DỰ ĐOÁN</div>
+        <div>KẾT QUẢ</div>
+        <div>ĐỐI CHIẾU</div>
+      </div>
+      <div class="t-list" id="handsList">
+        <div style="padding:18px;text-align:center;color:var(--muted);font-size:12.5px">Đang tải dữ liệu từng tay...</div>
+      </div>
+    </div>
+
+    <!-- Khung Bảng cầu -->
+    <div class="hist-box hidden" id="boxCau">
+      <div class="hist-head">
+        <h4>Bảng cầu chi tiết</h4>
+        <span class="tbl-chip" id="chipCau">—</span>
+      </div>
+      <div class="road-wrap">
+        <div class="road-grid" id="beadRoadGrid"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. TRUNG TÂM PHÂN TÍCH -->
   <div class="section-head"><h3>📊 TRUNG TÂM PHÂN TÍCH</h3><span>Dữ liệu cập nhật tự động</span></div>
   <section class="actions">
     <button class="action" onclick="openEndpoint('/api/dudoan','Dự đoán tất cả bàn')"><span class="ico">🎯</span><b>Dự đoán tất cả bàn</b><small>Banker / Player và độ tin cậy</small></button>
@@ -252,6 +643,7 @@ button,input{font:inherit}
     <button class="action" onclick="showJsonLinks()"><span class="ico">🔗</span><b>Link JSON API</b><small>Lấy link thuần JSON để dùng</small></button>
   </section>
 
+  <!-- 6. TRA CỨU BÀN -->
   <div class="section-head"><h3>🔎 TRA CỨU BÀN</h3><span>Nhập mã bàn để xem riêng</span></div>
   <div class="lookup">
     <input id="tableId" placeholder="Nhập mã bàn, ví dụ: 6 hoặc C12" autocomplete="off">
@@ -259,23 +651,27 @@ button,input{font:inherit}
     <button class="primary" onclick="lookup('thongke')">Thống kê</button>
   </div>
 
+  <!-- KHUNG HIỂN THỊ KẾT QUẢ JSON -->
   <section class="result" id="result">
     <div class="result-head"><b id="resultTitle">Kết quả</b><button class="close" onclick="closeResult()">Đóng ✕</button></div>
     <div class="pills" id="resultPills">
       <span class="pill">BANKER / PLAYER</span>
       <span class="pill">BCR ANALYTICS</span>
     </div>
-    <div id="resultLinkBox" style="display:none;margin:10px 0 12px;gap:8px;flex-wrap:wrap;align-items:center">
-      <input id="resultLink" readonly style="flex:1;min-width:200px;background:#0b111c;border:1px solid var(--line);border-radius:9px;padding:9px 12px;color:var(--cyan);font:12px/1.4 ui-monospace,monospace">
-      <button class="primary" style="padding:9px 14px;font-size:12px" onclick="copyResultLink()">Copy link</button>
-      <a id="resultOpen" target="_blank" class="primary" style="padding:9px 14px;font-size:12px;text-decoration:none;display:inline-flex;align-items:center">Mở JSON</a>
+    <div id="resultLinkBox" style="display:none;margin:8px 0 10px;gap:7px;flex-wrap:wrap;align-items:center">
+      <input id="resultLink" readonly style="flex:1;min-width:180px;background:#0d0d11;border:1px solid var(--line);border-radius:9px;padding:8px 11px;color:var(--gold);font:11.5px/1.4 ui-monospace,monospace">
+      <button class="mini-btn" onclick="copyResultLink(this)">Copy link</button>
+      <a id="resultOpen" target="_blank" class="mini-btn" style="text-decoration:none;display:inline-flex;align-items:center">Mở JSON</a>
     </div>
     <pre id="resultBody">Đang tải...</pre>
   </section>
+
   <footer class="note">BCR INTELLIGENCE · Chỉ mang tính chất tham khảo, không đảm bảo kết quả.</footer>
 </div>
+
 <script>
 const $ = id => document.getElementById(id);
+let currentTable = '';
 
 function fmtUptime(s) {
   s = Math.floor(s || 0);
@@ -286,7 +682,7 @@ function fmtUptime(s) {
 function setStatus(ok, text) {
   const el = $('healthText');
   const box = el.parentElement;
-  const dot = document.querySelector('.dot');
+  const dot = $('dot');
   el.textContent = text;
   if (ok) {
     box.style.borderColor = '#285744';
@@ -294,7 +690,7 @@ function setStatus(ok, text) {
     box.style.color = '#80e2b7';
     if (dot) {
       dot.style.background = 'var(--green)';
-      dot.style.boxShadow = '0 0 12px var(--green)';
+      dot.style.boxShadow = '0 0 10px var(--green)';
     }
   } else {
     box.style.borderColor = '#7a3b3b';
@@ -302,7 +698,7 @@ function setStatus(ok, text) {
     box.style.color = '#ff8a8a';
     if (dot) {
       dot.style.background = 'var(--red)';
-      dot.style.boxShadow = '0 0 12px var(--red)';
+      dot.style.boxShadow = '0 0 10px var(--red)';
     }
   }
 }
@@ -319,7 +715,104 @@ async function getJSON(url) {
   return j;
 }
 
-async function refreshStats() {
+function switchSubTab(tab) {
+  $('btnTabCau').classList.toggle('active', tab === 'cau');
+  $('btnTabHist').classList.toggle('active', tab === 'hist');
+  $('boxCau').classList.toggle('hidden', tab !== 'cau');
+  $('boxHist').classList.toggle('hidden', tab !== 'hist');
+}
+
+function renderBeadRoad(seq) {
+  const grid = $('beadRoadGrid');
+  grid.innerHTML = '';
+  const items = (seq || []).slice(-60);
+  const cells = Math.max(60, Math.ceil(items.length / 6) * 6);
+  for (let i = 0; i < cells; i++) {
+    const c = items[i];
+    const div = document.createElement('div');
+    if (c) { div.className = `r-cell ${c}`; div.textContent = c; }
+    else { div.className = 'r-cell empty'; }
+    grid.appendChild(div);
+  }
+}
+
+function renderTableHistory(d) {
+  const tbl = d.table || '—';
+  $('chipHist').textContent = tbl;
+  $('chipCau').textContent = tbl;
+
+  // 14 ván gần
+  const beads = $('recentBeads');
+  beads.innerHTML = '';
+  const recent14 = d.recent_14 || [];
+  recent14.forEach((c, idx) => {
+    const s = document.createElement('span');
+    s.className = `bead ${c}` + (idx === recent14.length - 1 ? ' last' : '');
+    s.textContent = c;
+    beads.appendChild(s);
+  });
+
+  const np = d.next_prediction;
+  const badge = $('nextBadge');
+  if (np) {
+    const nextLabel = np.code === 'B' ? 'Banker' : 'Player';
+    $('signalText').innerHTML = `Tay kế tiếp · <span>${nextLabel} ${np.conf}%</span> (B ${np.probB}% / P ${np.probP}%)`;
+    badge.className = `side-pill ${np.code}`;
+    badge.innerHTML = `<span class="s-dot">${np.code}</span>${nextLabel} ${np.conf}%`;
+  } else {
+    $('signalText').textContent = 'Chưa đủ dữ liệu dự đoán';
+    badge.textContent = '—';
+  }
+
+  // Vòng tròn %
+  const pct = Math.min(100, Math.max(0, Number(d.accuracy || 0)));
+  const circ = 150.8;
+  $('accRing').style.strokeDashoffset = circ - (pct / 100) * circ;
+  $('accPct').textContent = Math.round(pct) + '%';
+  $('accFrac').textContent = `${d.correct ?? 0}/${d.evaluated_hands ?? 0}`;
+  $('bankerStat').textContent = `${d.banker_hits ?? 0}/${d.banker_total ?? 0}`;
+  $('streakStat').textContent = `${d.max_win_streak ?? 0} ván`;
+
+  // Bảng từng tay
+  const hands = d.hands || [];
+  if (!hands.length) {
+    $('handsList').innerHTML = '<div style="padding:18px;text-align:center;color:var(--muted);font-size:12.5px">Bàn này chưa có đủ lịch sử đối chiếu.</div>';
+  } else {
+    $('handsList').innerHTML = hands.map(h => {
+      const pLbl = h.du_doan_code === 'B' ? 'Banker' : 'Player';
+      const aLbl = h.ket_qua_code === 'B' ? 'Banker' : (h.ket_qua_code === 'P' ? 'Player' : 'Tie');
+      const chk = h.dung === true ? '<span class="chk win">✓</span>'
+                : (h.dung === false ? '<span class="chk lose">✕</span>' : '<span class="chk tie">Hòa</span>');
+      return `
+        <div class="t-row">
+          <div><div class="van-t">Ván ${h.van}</div><div class="van-s">Tin cậy ${h.conf}%</div></div>
+          <div class="p-cell"><span class="side-pill ${h.du_doan_code}"><span class="s-dot">${h.du_doan_code}</span>${pLbl}</span></div>
+          <div class="p-cell"><span class="side-pill ${h.ket_qua_code}"><span class="s-dot">${h.ket_qua_code}</span>${aLbl}</span></div>
+          <div class="c-cell">${chk}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  renderBeadRoad(d.full_seq || recent14);
+}
+
+async function loadTableHistory(tableId) {
+  if (!tableId) return;
+  try {
+    const res = await getJSON('/api/history?table=' + encodeURIComponent(tableId));
+    renderTableHistory(res);
+  } catch (e) {
+    $('handsList').innerHTML = `<div style="padding:18px;text-align:center;color:#ff8a8a;font-size:12.5px">${e.message}</div>`;
+  }
+}
+
+async function onSelectTable(val) {
+  currentTable = val;
+  await loadTableHistory(val);
+}
+
+async function refreshAll(manual = false) {
   let health = null;
   try {
     health = await getJSON('/health');
@@ -332,14 +825,28 @@ async function refreshStats() {
     return;
   }
 
-  // Thử lấy tables
   try {
-    const t = await getJSON('/tables');
-    $('tables').textContent = t.count ?? health.cached_tables ?? 0;
+    const dd = await getJSON('/api/dudoan');
+    const list = dd.data || [];
+    $('tables').textContent = dd.count ?? list.length ?? health.cached_tables ?? 0;
     setStatus(true, 'Hệ thống hoạt động');
+
+    if (list.length) {
+      if (!currentTable || !list.some(x => String(x.table) === String(currentTable))) {
+        currentTable = String(list[0].table);
+      }
+      const sel = $('tableSelect');
+      sel.innerHTML = list.map(t => {
+        const lbl = t.du_doan === 'BANKER' ? `Banker ${t.confidence ?? 0}%` : `Player ${t.confidence ?? 0}%`;
+        const len = (t.result || '').length;
+        return `<option value="${t.table}">Bàn ${t.table} • ${lbl} (${len} ván)</option>`;
+      }).join('');
+      sel.value = currentTable;
+
+      await loadTableHistory(currentTable);
+    }
   } catch (e) {
     $('tables').textContent = health.cached_tables ?? '—';
-    // Vẫn hiện hoạt động nếu health ok
     setStatus(true, 'Hệ thống hoạt động');
   }
 }
@@ -364,12 +871,11 @@ function closeResult() {
   $('result').classList.remove('show');
 }
 
-function copyResultLink() {
+function copyResultLink(btn) {
   const input = $('resultLink');
   input.select();
   input.setSelectionRange(0, 99999);
   navigator.clipboard.writeText(input.value).then(() => {
-    const btn = event.target;
     const old = btn.textContent;
     btn.textContent = 'Đã copy!';
     setTimeout(() => btn.textContent = old, 1500);
@@ -391,7 +897,8 @@ async function openEndpoint(url, title) {
 function showJsonLinks() {
   const links = {
     "Dự đoán tất cả bàn": "/api/dudoan",
-    "Thống kê đúng/sai": "/api/thongke",
+    "Thống kê đúng / sai": "/api/thongke",
+    "Lịch sử từng tay 1 bàn": "/api/history?table=" + (currentTable || "6"),
     "Danh sách bàn": "/tables",
     "Health": "/health",
     "Predict (tốt nhất)": "/predict",
@@ -404,6 +911,7 @@ function showJsonLinks() {
   text += "Ví dụ tra cứu 1 bàn:\n";
   text += location.origin + "/api/dudoan?table=6\n";
   text += location.origin + "/api/thongke?table=6\n";
+  text += location.origin + "/api/history?table=6\n";
   showResult("Link JSON API", text, null);
   $('resultLinkBox').style.display = 'none';
 }
@@ -414,6 +922,18 @@ async function lookup(kind) {
     $('tableId').focus();
     return;
   }
+  // Đồng bộ luôn phần thống kê từng tay phía trên sang bàn vừa nhập
+  currentTable = id;
+  const sel = $('tableSelect');
+  for (const opt of sel.options) {
+    if (opt.value.toUpperCase() === id.toUpperCase()) {
+      sel.value = opt.value;
+      currentTable = opt.value;
+      break;
+    }
+  }
+  loadTableHistory(currentTable);
+
   const path = kind === 'dudoan' ? '/api/dudoan?table=' : '/api/thongke?table=';
   const fullPath = path + encodeURIComponent(id);
   await openEndpoint(fullPath, (kind === 'dudoan' ? 'Dự đoán bàn ' : 'Thống kê bàn ') + id);
@@ -423,13 +943,12 @@ $('tableId').addEventListener('keydown', e => {
   if (e.key === 'Enter') lookup('dudoan');
 });
 
-refreshStats();
-setInterval(refreshStats, 15000);
+refreshAll();
+setInterval(() => refreshAll(false), 15000);
 </script>
 </body>
 </html>
 """
-
 
 
 # ═══════════════════════════════════════════════════════
@@ -478,6 +997,54 @@ def list_tables():
     })
 
 
+# ─── /api/history (Thống kê chi tiết từng tay của 1 bàn) ──
+@app.route("/api/history", methods=["GET"])
+def api_history():
+    tables, src = _fetch_tables()
+    if tables is None:
+        return jsonify({"success": False, "error": src}), 502
+
+    table_q = request.args.get("table")
+    if table_q:
+        match = next((t for t in tables if str(t.get("table")).upper() == table_q.upper()), None)
+        if not match:
+            return jsonify({"success": False, "error": f"Không thấy bàn {table_q}"}), 404
+    else:
+        if not tables:
+            return jsonify({"success": False, "error": "Không có dữ liệu bàn"}), 404
+        match = tables[0]
+
+    seq = _seq(match.get("result", ""))
+    hist = _history_for_seq(seq)
+    if not hist:
+        return _json_response({
+            "success": True,
+            "source": src,
+            "table": match.get("table"),
+            "total_hands": len(seq),
+            "evaluated_hands": 0,
+            "correct": 0,
+            "wrong": 0,
+            "accuracy": 0,
+            "banker_hits": 0,
+            "banker_total": 0,
+            "max_win_streak": 0,
+            "max_lose_streak": 0,
+            "recent_14": seq[-14:],
+            "full_seq": seq,
+            "next_prediction": None,
+            "hands": [],
+        })
+
+    return _json_response({
+        "success": True,
+        "source": src,
+        "table": match.get("table"),
+        "full_seq": seq,
+        **hist,
+    })
+
+
 # ─── /api/dudoan ────────────────────────────────────────
 @app.route("/api/dudoan", methods=["GET"])
 def api_dudoan():
@@ -493,8 +1060,10 @@ def api_dudoan():
 
     limit_q = request.args.get("limit")
     if limit_q:
-        try: tables = tables[: max(1, int(limit_q))]
-        except ValueError: pass
+        try:
+            tables = tables[: max(1, int(limit_q))]
+        except ValueError:
+            pass
 
     out = []
     for t in tables:
@@ -537,8 +1106,10 @@ def api_thongke():
 
     limit_q = request.args.get("limit")
     if limit_q:
-        try: tables = tables[: max(1, int(limit_q))]
-        except ValueError: pass
+        try:
+            tables = tables[: max(1, int(limit_q))]
+        except ValueError:
+            pass
 
     sort_by = request.args.get("sort", "acc").lower()
 
@@ -546,7 +1117,8 @@ def api_thongke():
     for t in tables:
         seq = _seq(t.get("result", ""))
         r = _thongke_for_seq(seq)
-        if not r: continue
+        if not r:
+            continue
         correct, wrong, total, max_streak = r
         acc = correct / total * 100
 
@@ -663,8 +1235,10 @@ def backtest_route():
     results.sort(key=lambda x: x["accuracy"], reverse=True)
 
     if top_q:
-        try: results = results[: max(1, int(top_q))]
-        except ValueError: pass
+        try:
+            results = results[: max(1, int(top_q))]
+        except ValueError:
+            pass
 
     return _json_response({"success": True, "source": src, "count": len(results), "results": results})
 
