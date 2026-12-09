@@ -1,22 +1,22 @@
 # -*- coding: utf-8 -*-
 """
-BCR Baccarat Predictor API — 1 file duy nhất
-Giao diện dashboard đầy đủ + Thống kê từng tay của từng bàn + API JSON (Chống lỗi Google Dịch)
+BCR Baccarat Predictor API — 4 files gọn nhẹ
+- Hỗ trợ giao diện HTML & xuất/tải file HTML báo cáo (/report.html)
+- Có lịch sử (>= 1 ván) là có dự đoán, có dự đoán là có thống kê đối chiếu
 """
 
 import os
 import time
 import logging
 import json
+import html as html_lib
+from datetime import datetime
 
 import requests
 from flask import Flask, request, jsonify, Response
 
 from predictor import SmartBCRPredictor, backtest
 
-# ═══════════════════════════════════════════════════════
-# CONFIG
-# ═══════════════════════════════════════════════════════
 API_URL      = os.environ.get("BCR_UPSTREAM", "https://bcrsexy.onrender.com/api/baccarat")
 WINDOW_SIZE  = int(os.environ.get("BCR_WINDOW", "15"))
 CACHE_TTL    = int(os.environ.get("BCR_CACHE_TTL", "5"))
@@ -24,18 +24,12 @@ HTTP_TIMEOUT = int(os.environ.get("BCR_HTTP_TIMEOUT", "20"))
 HTTP_RETRIES = int(os.environ.get("BCR_HTTP_RETRIES", "2"))
 LOG_LEVEL    = os.environ.get("LOG_LEVEL", "INFO").upper()
 
-# ═══════════════════════════════════════════════════════
-# LOGGING
-# ═══════════════════════════════════════════════════════
 logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
 log = logging.getLogger("bcr-api")
 
-# ═══════════════════════════════════════════════════════
-# APP
-# ═══════════════════════════════════════════════════════
 app = Flask(__name__)
 app.config["JSON_AS_ASCII"] = False
 _START_TIME = time.time()
@@ -46,7 +40,6 @@ def add_cors_and_headers(resp):
     resp.headers["Access-Control-Allow-Origin"] = "*"
     resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
-    # Chống Google Dịch tự động bóp méo JSON
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Cache-Control"] = "no-transform, no-cache"
     return resp
@@ -67,9 +60,6 @@ def handle_error(e):
     return jsonify({"success": False, "error": str(e), "code": code}), code
 
 
-# ═══════════════════════════════════════════════════════
-# CACHE + FETCH
-# ═══════════════════════════════════════════════════════
 _cache = {"data": None, "ts": 0.0}
 
 
@@ -119,22 +109,23 @@ def _round(x, n=2):
 
 
 def _predict_for_seq(seq, window_size=WINDOW_SIZE):
-    warmup = min(10, len(seq) - 1) if len(seq) > 1 else 0
+    if not seq:
+        return None
     pred = SmartBCRPredictor(window_size=window_size)
-    pred.load_history(seq[:warmup])
-    for i in range(warmup, len(seq)):
+    pred.load_history(seq[:1])
+    for i in range(1, len(seq)):
         pred.predict()
         pred.add_result(seq[i])
     return pred.predict()
 
 
-def _thongke_for_seq(seq):
-    if len(seq) <= 10:
+def _thongke_for_seq(seq, window_size=WINDOW_SIZE):
+    if len(seq) < 2:
         return None
-    pred = SmartBCRPredictor(window_size=WINDOW_SIZE)
-    pred.load_history(seq[:10])
+    pred = SmartBCRPredictor(window_size=window_size)
+    pred.load_history(seq[:1])
     correct = wrong = total = streak = max_streak = 0
-    for i in range(10, len(seq)):
+    for i in range(1, len(seq)):
         out = pred.predict()
         actual = seq[i]
         if actual != "T":
@@ -148,19 +139,29 @@ def _thongke_for_seq(seq):
                 if streak > max_streak:
                     max_streak = streak
         pred.add_result(actual)
-    if total == 0:
-        return None
     return correct, wrong, total, max_streak
 
 
 def _history_for_seq(seq, window_size=WINDOW_SIZE):
-    """Tạo lịch sử đối chiếu chi tiết từng tay (ván) cho 1 bàn"""
-    if len(seq) < 2:
-        return None
+    if not seq:
+        return {
+            "total_hands": 0,
+            "evaluated_hands": 0,
+            "correct": 0,
+            "wrong": 0,
+            "accuracy": 0,
+            "banker_hits": 0,
+            "banker_total": 0,
+            "max_win_streak": 0,
+            "max_lose_streak": 0,
+            "recent_14": [],
+            "full_seq": [],
+            "next_prediction": None,
+            "hands": [],
+        }
 
-    warmup = min(10, len(seq) - 1)
     pred = SmartBCRPredictor(window_size=window_size)
-    pred.load_history(seq[:warmup])
+    pred.load_history(seq[:1])
 
     hands = []
     correct_count = 0
@@ -173,10 +174,10 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
     banker_pred_count = 0
     banker_hit_count = 0
 
-    for i in range(warmup, len(seq)):
+    for i in range(1, len(seq)):
         out = pred.predict()
         actual = seq[i]
-        rec = out["rec"]  # "B" hoặc "P"
+        rec = out["rec"]
 
         if rec == "B":
             banker_pred_count += 1
@@ -215,7 +216,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
         pred.add_result(actual)
 
     next_pred = pred.predict()
-    hands.reverse()  # Ván mới nhất lên đầu
+    hands.reverse()
 
     return {
         "total_hands": len(seq),
@@ -228,6 +229,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
         "max_win_streak": max_win_streak,
         "max_lose_streak": max_lose_streak,
         "recent_14": seq[-14:],
+        "full_seq": seq,
         "next_prediction": {
             "du_doan": "BANKER" if next_pred["rec"] == "B" else "PLAYER",
             "code": next_pred["rec"],
@@ -240,20 +242,59 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
 
 
 def _json_response(data):
-    """Hàm bọc ép trình duyệt và Google Dịch không được tự ý bóp méo key JSON"""
     return Response(
         json.dumps(data, ensure_ascii=False),
         mimetype="application/json",
         headers={
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-transform, no-cache",
-        }
+        },
     )
 
 
-# ═══════════════════════════════════════════════════════
-# GIAO DIỆN HTML (DASHBOARD HOÀN CHỈNH)
-# ═══════════════════════════════════════════════════════
+def _build_report_html(title, hist):
+    np = hist.get("next_prediction")
+    np_txt = f"{np['du_doan']} ({np['conf']}%)" if np else "Chưa có"
+    seq_badges = "".join(
+        f'<span style="display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;margin:2px;font-size:11px;font-weight:700;background:#1e1e28;border:1px solid #3a3a4a">{html_lib.escape(c)}</span>'
+        for c in hist.get("full_seq", [])
+    ) or "Chưa có lịch sử"
+    rows = []
+    for h in hist.get("hands", []):
+        chk = "✓ Đúng" if h["dung"] is True else ("✕ Sai" if h["dung"] is False else "Hòa")
+        rows.append(
+            f"<tr><td>Ván {h['van']}</td><td>{h['du_doan']} ({h['conf']}%)</td><td>{h['ket_qua']}</td><td>{chk}</td></tr>"
+        )
+    tbody = "".join(rows) or '<tr><td colspan="4">Chưa có ván đối chiếu</td></tr>'
+    now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    return f"""<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html_lib.escape(title)}</title>
+<style>
+body{{font-family:system-ui,sans-serif;background:#0e0e13;color:#f2f2f6;padding:20px;margin:0}}
+.box{{max-width:720px;margin:auto;background:#16161e;border:1px solid #2b2b38;border-radius:14px;padding:18px}}
+h1{{margin:0 0 6px;font-size:18px;color:#ebd094}}.meta{{color:#8d8d9c;font-size:12px;margin-bottom:14px}}
+.stats{{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}}
+.st{{background:#1e1e29;padding:10px;border-radius:10px}}.st small{{color:#8d8d9c;display:block;font-size:11px}}.st b{{font-size:15px;color:#ebd094}}
+table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{padding:8px;border-bottom:1px solid #272734;text-align:left}}th{{color:#8d8d9c}}
+</style>
+</head>
+<body><div class="box">
+<h1>{html_lib.escape(title)}</h1>
+<div class="meta">Cập nhật: {now_str} · Lịch sử: {hist['total_hands']} ván</div>
+<div class="stats">
+  <div class="st"><small>Dự đoán kế tiếp</small><b>{html_lib.escape(np_txt)}</b></div>
+  <div class="st"><small>Thống kê đúng/đối chiếu</small><b>{hist['correct']}/{hist['evaluated_hands']} ({hist['accuracy']}%)</b></div>
+  <div class="st"><small>Chuỗi thắng/thua max</small><b>{hist['max_win_streak']}W / {hist['max_lose_streak']}L</b></div>
+</div>
+<div style="margin-bottom:14px">{seq_badges}</div>
+<table><thead><tr><th>Ván</th><th>Dự đoán</th><th>Kết quả</th><th>Thống kê</th></tr></thead><tbody>{tbody}</tbody></table>
+</div></body></html>"""
+
+
 HOME_HTML = r"""<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -557,7 +598,7 @@ button,input,select{font:inherit}
       <select id="tableSelect" onchange="onSelectTable(this.value)">
         <option value="">Đang tải danh sách bàn...</option>
       </select>
-      <button class="mini-btn" onclick="refreshAll(true)">↻ Làm mới</button>
+      <button class="mini-btn" onclick="refreshAll(true)">↻ Làm mới</button><button class="mini-btn" onclick="downloadHtmlReport()">⬇ Xuất HTML</button>
     </div>
 
     <!-- 14 ván gần -->
@@ -943,6 +984,12 @@ $('tableId').addEventListener('keydown', e => {
   if (e.key === 'Enter') lookup('dudoan');
 });
 
+
+function downloadHtmlReport() {
+  const q = currentTable ? ('?table=' + encodeURIComponent(currentTable) + '&download=1') : '?download=1';
+  window.open('/report.html' + q, '_blank');
+}
+
 refreshAll();
 setInterval(() => refreshAll(false), 15000);
 </script>
@@ -951,12 +998,45 @@ setInterval(() => refreshAll(false), 15000);
 """
 
 
-# ═══════════════════════════════════════════════════════
-# ROUTES
-# ═══════════════════════════════════════════════════════
 @app.route("/", methods=["GET"])
 def index():
     return Response(HOME_HTML, mimetype="text/html; charset=utf-8")
+
+
+@app.route("/report.html", methods=["GET", "POST"])
+def report_html():
+    download = request.args.get("download") in ("1", "true", "yes")
+    raw_seq = request.args.get("result", "")
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        raw_seq = body.get("result") or request.form.get("result", raw_seq)
+
+    if raw_seq.strip():
+        seq = _seq(raw_seq)
+        hist = _history_for_seq(seq)
+        page = _build_report_html(f"Báo cáo HTML ({len(seq)} ván)", hist)
+        resp = Response(page, mimetype="text/html; charset=utf-8")
+        if download:
+            resp.headers["Content-Disposition"] = 'attachment; filename="bcr-report.html"'
+        return resp
+
+    tables, src = _fetch_tables()
+    if tables is None:
+        return Response(f"Lỗi kết nối upstream: {src}", status=502, mimetype="text/plain; charset=utf-8")
+
+    table_q = request.args.get("table")
+    match = next((t for t in tables if str(t.get("table")).upper() == table_q.upper()), None) if table_q else (tables[0] if tables else None)
+    if not match:
+        return Response(f"Không thấy bàn {table_q}", status=404, mimetype="text/plain; charset=utf-8")
+
+    seq = _seq(match.get("result", ""))
+    hist = _history_for_seq(seq)
+    tname = match.get("table")
+    page = _build_report_html(f"Báo cáo HTML - Bàn {tname}", hist)
+    resp = Response(page, mimetype="text/html; charset=utf-8")
+    if download:
+        resp.headers["Content-Disposition"] = f'attachment; filename="bcr-ban-{tname}.html"'
+    return resp
 
 
 @app.route("/health", methods=["GET"])
@@ -997,9 +1077,18 @@ def list_tables():
     })
 
 
-# ─── /api/history (Thống kê chi tiết từng tay của 1 bàn) ──
-@app.route("/api/history", methods=["GET"])
+@app.route("/api/history", methods=["GET", "POST"])
 def api_history():
+    raw_seq = request.args.get("result", "")
+    if request.method == "POST":
+        body = request.get_json(silent=True) or {}
+        raw_seq = body.get("result", raw_seq)
+
+    if raw_seq.strip():
+        seq = _seq(raw_seq)
+        hist = _history_for_seq(seq)
+        return _json_response({"success": True, "source": "custom", "table": "Custom", **hist})
+
     tables, src = _fetch_tables()
     if tables is None:
         return jsonify({"success": False, "error": src}), 502
@@ -1016,36 +1105,9 @@ def api_history():
 
     seq = _seq(match.get("result", ""))
     hist = _history_for_seq(seq)
-    if not hist:
-        return _json_response({
-            "success": True,
-            "source": src,
-            "table": match.get("table"),
-            "total_hands": len(seq),
-            "evaluated_hands": 0,
-            "correct": 0,
-            "wrong": 0,
-            "accuracy": 0,
-            "banker_hits": 0,
-            "banker_total": 0,
-            "max_win_streak": 0,
-            "max_lose_streak": 0,
-            "recent_14": seq[-14:],
-            "full_seq": seq,
-            "next_prediction": None,
-            "hands": [],
-        })
-
-    return _json_response({
-        "success": True,
-        "source": src,
-        "table": match.get("table"),
-        "full_seq": seq,
-        **hist,
-    })
+    return _json_response({"success": True, "source": src, "table": match.get("table"), **hist})
 
 
-# ─── /api/dudoan ────────────────────────────────────────
 @app.route("/api/dudoan", methods=["GET"])
 def api_dudoan():
     tables, src = _fetch_tables()
@@ -1068,30 +1130,30 @@ def api_dudoan():
     out = []
     for t in tables:
         seq = _seq(t.get("result", ""))
-        if len(seq) < 1:
+        p = _predict_for_seq(seq)
+        if not p:
             du_doan = conf = prob_b = prob_p = None
         else:
-            p = _predict_for_seq(seq)
             du_doan = "BANKER" if p["rec"] == "B" else "PLAYER"
-            conf   = _round(p["conf"] * 100)
+            conf = _round(p["conf"] * 100)
             prob_b = _round(p["probB"] * 100)
             prob_p = _round(p["probP"] * 100)
 
         out.append({
-            "table":      t.get("table"),
-            "result":     t.get("result", ""),
-            "shoeId":     t.get("shoeId", ""),
-            "round":      t.get("round", ""),
-            "du_doan":    du_doan,
+            "table": t.get("table"),
+            "result": t.get("result", ""),
+            "shoeId": t.get("shoeId", ""),
+            "round": t.get("round", ""),
+            "history_length": len(seq),
+            "du_doan": du_doan,
             "confidence": conf,
-            "probB":      prob_b,
-            "probP":      prob_p,
+            "probB": prob_b,
+            "probP": prob_p,
         })
 
     return _json_response({"success": True, "source": src, "count": len(out), "data": out})
 
 
-# ─── /api/thongke ───────────────────────────────────────
 @app.route("/api/thongke", methods=["GET"])
 def api_thongke():
     tables, src = _fetch_tables()
@@ -1120,31 +1182,26 @@ def api_thongke():
         if not r:
             continue
         correct, wrong, total, max_streak = r
-        acc = correct / total * 100
+        acc = (correct / total * 100) if total > 0 else 0.0
 
         stats.append({
-            "bàn":       t.get("table"),
-            "đúng":      f"{correct} ✅",
-            "sai":       f"{wrong} ❌",
-            "tổng":      total,
-            "tỉ_lệ":     f"{_round(acc)}%",
-            "chuỗi_sai": max_streak
+            "bàn": t.get("table"),
+            "lịch_sử": len(seq),
+            "đúng": f"{correct} ✅",
+            "sai": f"{wrong} ❌",
+            "tổng": total,
+            "tỉ_lệ": f"{_round(acc)}%",
+            "chuỗi_sai": max_streak,
         })
 
     if sort_by == "total":
         stats.sort(key=lambda x: x["tổng"], reverse=True)
     else:
-        stats.sort(key=lambda x: float(x["tỉ_lệ"].replace('%', '')), reverse=True)
+        stats.sort(key=lambda x: float(x["tỉ_lệ"].replace("%", "")), reverse=True)
 
-    result = {
-        "success": True,
-        "source": src,
-        "data": stats,
-    }
-    return _json_response(result)
+    return _json_response({"success": True, "source": src, "count": len(stats), "data": stats})
 
 
-# ─── /predict ───────────────────────────────────────────
 @app.route("/predict", methods=["GET", "POST"])
 def predict():
     window_size = WINDOW_SIZE
@@ -1174,11 +1231,11 @@ def predict():
         else:
             best, best_res = None, None
             for t in tables:
-                res = backtest(t.get("result", ""), window_size=window_size)
+                res = backtest(t.get("result", ""), window_size=window_size, warmup=1)
                 if res and (best_res is None or res["accuracy"] > best_res["accuracy"]):
                     best, best_res = t, res
             if not best:
-                return jsonify({"success": False, "error": "Không có bàn đủ dữ liệu"}), 404
+                return jsonify({"success": False, "error": "Không có bàn có lịch sử"}), 404
             seq = _seq(best.get("result", ""))
             table_name = best.get("table")
 
@@ -1206,7 +1263,11 @@ def backtest_route():
     if request.method == "POST":
         body = request.get_json(silent=True) or {}
         seq = _seq(body.get("result", ""))
-        res = backtest(seq, window_size=int(body.get("window_size", WINDOW_SIZE)), warmup=int(body.get("warmup", 10)))
+        res = backtest(
+            seq,
+            window_size=int(body.get("window_size", WINDOW_SIZE)),
+            warmup=int(body.get("warmup", 1)),
+        )
         if not res:
             return jsonify({"success": False, "error": "Không đủ dữ liệu"}), 400
         return _json_response({"success": True, **res})
@@ -1222,14 +1283,14 @@ def backtest_route():
         match = next((t for t in tables if str(t.get("table")).upper() == table_q.upper()), None)
         if not match:
             return jsonify({"success": False, "error": f"Không thấy bàn {table_q}"}), 404
-        res = backtest(match.get("result", ""))
+        res = backtest(match.get("result", ""), warmup=1)
         if not res:
-            return jsonify({"success": False, "error": "Bàn quá ngắn"}), 400
+            return jsonify({"success": False, "error": "Bàn chưa có lịch sử"}), 400
         return _json_response({"success": True, "source": src, "table": match.get("table"), **res})
 
     results = []
     for t in tables:
-        res = backtest(t.get("result", ""))
+        res = backtest(t.get("result", ""), warmup=1)
         if res:
             results.append({"table": t.get("table"), **res})
     results.sort(key=lambda x: x["accuracy"], reverse=True)
@@ -1243,9 +1304,6 @@ def backtest_route():
     return _json_response({"success": True, "source": src, "count": len(results), "results": results})
 
 
-# ═══════════════════════════════════════════════════════
-# ENTRYPOINT
-# ═══════════════════════════════════════════════════════
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     log.info("Starting BCR API on port %d (upstream=%s)", port, API_URL)
