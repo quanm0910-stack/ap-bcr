@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-BCR Baccarat Predictor API — Tích hợp luồng login mở phiên game_url
+BCR Baccarat Predictor API — Fix lấy tất cả các bàn + Login game_url
 - Hỗ trợ giao diện HTML & xuất/tải file HTML báo cáo (/report.html)
 - Có lịch sử (>= 1 ván) là có dự đoán, có dự đoán là có thống kê đối chiếu
-- Hỗ trợ /api/session/login để lấy game_url mới & /api/ingest để cập nhật bàn/cầu
+- Hỗ trợ /api/session/login, /api/tables/sync, /api/ingest và cấu hình BCR_TABLES_URL
 """
 
 import os
@@ -20,19 +20,35 @@ from flask import Flask, request, jsonify, Response
 
 from predictor import SmartBCRPredictor, backtest
 
-API_URL = os.environ.get("BCR_UPSTREAM", "").strip()
 LOGIN_URL = os.environ.get(
     "BCR_LOGIN_URL",
     "https://exyyswly.xyz/hall/api/gameCenter/gameApi/login",
 ).strip()
-AUTO_LOGIN = os.environ.get("BCR_AUTO_LOGIN", "0").strip().lower() in ("1", "true", "yes")
+
+# Endpoint lấy danh sách tất cả các bàn (nếu có); fallback sang BCR_UPSTREAM nếu đặt
+TABLES_URL = (
+    os.environ.get("BCR_TABLES_URL")
+    or os.environ.get("BCR_UPSTREAM")
+    or ""
+).strip()
+
+AUTO_LOGIN = os.environ.get("BCR_AUTO_LOGIN", "1").strip().lower() in ("1", "true", "yes")
 INGEST_TOKEN = os.environ.get("BCR_INGEST_TOKEN", "").strip()
 
 GAME_UID = int(os.environ.get("GAME_UID", "255173437"))
-GAME_TOKEN = os.environ.get("GAME_TOKEN", "").strip()
-GAME_NEW_JWT = os.environ.get("GAME_NEW_JWT", "").strip()
+GAME_TOKEN = os.environ.get(
+    "GAME_TOKEN",
+    "a2f93f406510510275141796702639436047850",
+).strip()
+GAME_NEW_JWT = os.environ.get(
+    "GAME_NEW_JWT",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE4MjgyMzg2MzksImV4dEluZm8iOnsiYnJvd3NlcmZpbmdlcmlkIjoiR0VFMy0wMS02ZjBhN2M2ZTYwYzhjODhhYzk5YTAyNGM0NTM5YjZmMDQ2YTc5ZWQwYTQzM2E3YTkzODJlZjA2NzdiNzc4YWNiIiwiY2xpZW50aXAiOiIyMDAxOmVlMDoyMjM6MzdkYTpiN2NlOmQ3NjA6MjU5YzozNGRjIiwiZGV2aWNlIjoiODMzYzhjNTYtNjE3Zi00OWNhLTgyY2ItNGUwOGU0YjMzOTAwIiwiZGV2aWNldHlwZSI6IjEiLCJ4LWRldmljZSI6IjItMSJ9LCJ1IjoiMjU1MTczNDM3IiwidiI6IjE3OTY3MDI2MzkifQ.mO_R0YVNx02EOfijSAcDSsoY6yuY9D_PWoHG6ZlI934",
+).strip()
 GAME_DEVICE = os.environ.get("GAME_DEVICE", "833c8c56-617f-49ca-82cb-4e08e4b33900").strip()
-GAME_FINGER_ID = os.environ.get("GAME_FINGER_ID", "").strip()
+GAME_FINGER_ID = os.environ.get(
+    "GAME_FINGER_ID",
+    "GEE3-01-6f0a7c6e60c8c88ac99a024c4539b6f046a79ed0a433a7a9382ef0677b778acb",
+).strip()
 GAME_INIT_VERSION = int(os.environ.get("GAME_INIT_VERSION", "1796961571000"))
 
 WINDOW_SIZE = max(1, int(os.environ.get("BCR_WINDOW", "15")))
@@ -57,7 +73,6 @@ _pushed_tables = {}
 _session_state = {
     "game_url": None,
     "socket_url": None,
-    "raw": None,
     "updated_at": None,
     "ts": 0.0,
     "last_error": None,
@@ -73,24 +88,15 @@ def _safe_int(val, default):
         return default
 
 
-def perform_login(overrides=None):
+def _build_hall_headers(overrides=None):
     overrides = overrides or {}
     now_sec = int(time.time())
     now_ms = int(time.time() * 1000)
-
     uid = _safe_int(overrides.get("uid"), GAME_UID)
     token = (overrides.get("token") or GAME_TOKEN).strip()
     new_jwt = (overrides.get("newJwt") or GAME_NEW_JWT).strip()
     device_id = (overrides.get("device") or GAME_DEVICE).strip()
     finger_id = (overrides.get("browserfingerid") or GAME_FINGER_ID).strip()
-
-    payload = {
-        "os_type": _safe_int(overrides.get("os_type"), 2),
-        "gameid": _safe_int(overrides.get("gameid"), 10120000),
-        "platfromid": _safe_int(overrides.get("platfromid"), 1012),
-        "exitUrl": str(overrides.get("exitUrl") or ""),
-        "time": _safe_int(overrides.get("time"), now_sec),
-    }
 
     x_object_id = json.dumps(
         {
@@ -105,7 +111,7 @@ def perform_login(overrides=None):
         separators=(",", ":"),
     )
 
-    headers = {
+    return {
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json",
         "x-object-id": x_object_id,
@@ -138,11 +144,27 @@ def perform_login(overrides=None):
         "User-Agent": "Mozilla/5.0 (Linux; Android 17.0.0; SM-A266B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36",
     }
 
+
+def perform_login(overrides=None):
+    overrides = overrides or {}
+    now_sec = int(time.time())
+    token = (overrides.get("token") or GAME_TOKEN).strip()
+    new_jwt = (overrides.get("newJwt") or GAME_NEW_JWT).strip()
+
     if not token or not new_jwt:
         err = "Thiếu GAME_TOKEN hoặc GAME_NEW_JWT"
         with _lock:
             _session_state["last_error"] = err
         return False, err
+
+    payload = {
+        "os_type": _safe_int(overrides.get("os_type"), 2),
+        "gameid": _safe_int(overrides.get("gameid"), 10120000),
+        "platfromid": _safe_int(overrides.get("platfromid"), 1012),
+        "exitUrl": str(overrides.get("exitUrl") or ""),
+        "time": _safe_int(overrides.get("time"), now_sec),
+    }
+    headers = _build_hall_headers(overrides)
 
     try:
         r = requests.post(LOGIN_URL, headers=headers, json=payload, timeout=HTTP_TIMEOUT)
@@ -169,15 +191,10 @@ def perform_login(overrides=None):
             "updated_at": now_iso,
             "ts": time.time(),
             "last_error": None,
-            "raw": js,
         }
         with _lock:
             _session_state.update(info)
-        return True, {
-            "game_url": game_url,
-            "socket_url": info["socket_url"],
-            "updated_at": now_iso,
-        }
+        return True, info
     except Exception as e:
         err = f"{type(e).__name__}: {e}"
         log.warning("perform_login error: %s", err)
@@ -186,25 +203,90 @@ def perform_login(overrides=None):
         return False, err
 
 
+def _extract_table_list(payload):
+    """Bóc tách danh sách bàn từ nhiều dạng JSON phổ biến."""
+    if isinstance(payload, list):
+        return payload
+    if not isinstance(payload, dict):
+        return []
+
+    for key in ("tables", "tableList", "table_list", "rooms", "roomList", "list", "items", "data"):
+        val = payload.get(key)
+        if isinstance(val, list):
+            # Kiểm tra xem phần tử có giống bàn không (hoặc nếu key là 'data' và chứa dict lồng)
+            if val and isinstance(val[0], dict):
+                return val
+            if key != "data":
+                return val
+        elif isinstance(val, dict):
+            nested = _extract_table_list(val)
+            if nested:
+                return nested
+    return []
+
+
+def _parse_history_seq(item):
+    """Chuẩn hóa lịch sử ván từ chuỗi BPBT, list, hoặc mảng road/history object."""
+    for k in ("result", "history", "road", "beadRoad", "bigRoad", "records", "results", "seq"):
+        raw = item.get(k)
+        if raw is None:
+            continue
+        if isinstance(raw, list):
+            out = []
+            for el in raw:
+                if isinstance(el, dict):
+                    v = str(
+                        el.get("result")
+                        or el.get("winner")
+                        or el.get("side")
+                        or el.get("val")
+                        or ""
+                    ).upper()
+                else:
+                    v = str(el).upper()
+                if v in ("B", "P", "T"):
+                    out.append(v)
+                elif v in ("BANKER", "庄"):
+                    out.append("B")
+                elif v in ("PLAYER", "闲"):
+                    out.append("P")
+                elif v in ("TIE", "和"):
+                    out.append("T")
+            if out:
+                return "".join(out)
+        elif isinstance(raw, str):
+            seq = "".join(c for c in raw.upper() if c in ("B", "P", "T"))
+            if seq:
+                return seq
+    return ""
+
+
 def _normalize_table_item(item):
     if not isinstance(item, dict):
         return None
-    tbl = item.get("table") or item.get("tableId") or item.get("table_id") or item.get("id")
+
+    tbl = (
+        item.get("table")
+        or item.get("tableName")
+        or item.get("table_name")
+        or item.get("tableId")
+        or item.get("table_id")
+        or item.get("roomName")
+        or item.get("roomId")
+        or item.get("id")
+        or item.get("name")
+    )
     if tbl is None or str(tbl).strip() == "":
         return None
 
-    raw_res = item.get("result")
-    if isinstance(raw_res, list):
-        seq = [str(x).upper() for x in raw_res if str(x).upper() in ("B", "P", "T")]
-        res_str = "".join(seq)
-    else:
-        res_str = "".join(c for c in str(raw_res or "").upper() if c in ("B", "P", "T"))
-
+    res_str = _parse_history_seq(item)
     return {
         "table": str(tbl).strip(),
         "result": res_str,
-        "shoeId": str(item.get("shoeId") or item.get("shoe_id") or ""),
+        "shoeId": str(item.get("shoeId") or item.get("shoe_id") or item.get("shoe") or ""),
         "round": str(item.get("round") or item.get("roundId") or item.get("round_id") or ""),
+        "status": str(item.get("status") or item.get("state") or "active"),
+        "countdown": item.get("countdown") if item.get("countdown") is not None else item.get("timeLeft"),
         "updated_at": item.get("updated_at") or datetime.now().isoformat(),
     }
 
@@ -217,33 +299,44 @@ def _merge_with_pushed(upstream_tables):
             if norm:
                 merged[norm["table"].upper()] = norm
         for key, pt in _pushed_tables.items():
+            if key in merged and not pt.get("result") and merged[key].get("result"):
+                continue
             merged[key] = dict(pt)
         return list(merged.values())
 
 
-@app.after_request
-def add_cors_and_headers(resp):
-    resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Ingest-Token"
-    resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["Cache-Control"] = "no-transform, no-cache"
-    return resp
+def _fetch_remote_tables(force=False):
+    if not TABLES_URL:
+        return None, "missing_tables_url"
 
+    last_err = None
+    session = requests.Session()
+    headers = _build_hall_headers()
+    try:
+        for attempt in range(1, HTTP_RETRIES + 1):
+            try:
+                r = session.get(TABLES_URL, headers=headers, timeout=HTTP_TIMEOUT)
+                if r.status_code in (401, 403) and AUTO_LOGIN:
+                    perform_login()
+                    r = session.get(TABLES_URL, headers=_build_hall_headers(), timeout=HTTP_TIMEOUT)
+                r.raise_for_status()
+                js = r.json()
+                raw_list = _extract_table_list(js)
+                normalized = []
+                for item in raw_list:
+                    norm = _normalize_table_item(item)
+                    if norm:
+                        normalized.append(norm)
+                return normalized, None
+            except Exception as e:
+                last_err = f"{type(e).__name__}: {e}"
+                log.warning("tables fetch attempt %d/%d failed: %s", attempt, HTTP_RETRIES, last_err)
+                if attempt < HTTP_RETRIES:
+                    time.sleep(0.4 * attempt)
+    finally:
+        session.close()
 
-@app.route("/", methods=["OPTIONS"])
-@app.route("/<path:_>", methods=["OPTIONS"])
-def cors_preflight(_=None):
-    return ("", 204)
-
-
-@app.errorhandler(Exception)
-def handle_error(e):
-    code = getattr(e, "code", 500)
-    if code is None or not isinstance(code, int):
-        code = 500
-    log.exception("Unhandled error: %s", e)
-    return jsonify({"success": False, "error": str(e), "code": code}), code
+    return None, last_err
 
 
 def _fetch_tables(force: bool = False):
@@ -260,67 +353,31 @@ def _fetch_tables(force: bool = False):
     if AUTO_LOGIN:
         with _lock:
             sess_ts = _session_state["ts"]
-        if (now - sess_ts) > 1800:
+            has_url = bool(_session_state.get("game_url"))
+        if (not has_url) or ((now - sess_ts) > 1800):
             perform_login()
 
-    if not API_URL:
+    if not TABLES_URL:
         if has_pushed:
             return _merge_with_pushed([]), "ingest"
-        return [], "ingest_only"
+        return [], "login_and_ingest"
 
-    last_err = None
-    session = requests.Session()
-    try:
-        for attempt in range(1, HTTP_RETRIES + 1):
-            try:
-                r = session.get(
-                    API_URL,
-                    timeout=HTTP_TIMEOUT,
-                    headers={
-                        "User-Agent": "Mozilla/5.0 (BCR-Predictor/1.2)",
-                        "Accept": "application/json, text/plain, */*",
-                        "Cache-Control": "no-cache",
-                    },
-                )
-                r.raise_for_status()
-                js = r.json()
-                if isinstance(js, dict) and js.get("success") is False:
-                    last_err = js.get("error") or "upstream success=false"
-                    break
-
-                raw_list = js.get("data") if isinstance(js, dict) else js
-                if not isinstance(raw_list, list):
-                    last_err = "upstream data không phải list"
-                    break
-
-                normalized = []
-                for item in raw_list:
-                    norm = _normalize_table_item(item)
-                    if norm:
-                        normalized.append(norm)
-
-                with _lock:
-                    _cache["data"] = normalized
-                    _cache["ts"] = now
-
-                return _merge_with_pushed(normalized), "fresh"
-            except Exception as e:
-                last_err = f"{type(e).__name__}: {e}"
-                log.warning("fetch attempt %d/%d failed: %s", attempt, HTTP_RETRIES, last_err)
-                if attempt < HTTP_RETRIES:
-                    time.sleep(0.4 * attempt)
-    finally:
-        session.close()
+    normalized, err = _fetch_remote_tables(force=force)
+    if normalized is not None:
+        with _lock:
+            _cache["data"] = normalized
+            _cache["ts"] = now
+        return _merge_with_pushed(normalized), "fresh"
 
     if cached_data is not None and cached_ts > 0:
-        log.warning("Using stale cache (last_err=%s)", last_err)
+        log.warning("Using stale cache (last_err=%s)", err)
         return _merge_with_pushed(cached_data), "stale"
 
     if has_pushed:
-        log.warning("Using pushed ingest data (last_err=%s)", last_err)
+        log.warning("Using pushed ingest data (last_err=%s)", err)
         return _merge_with_pushed([]), "ingest"
 
-    return None, f"error: {last_err}"
+    return None, f"error: {err}"
 
 
 def _seq(s):
@@ -542,7 +599,6 @@ HOME_HTML = r"""<!DOCTYPE html>
   --line:#292934;
   --gold:#ebd094;
   --gold-strong:#e6b85c;
-  --cyan:#56d6df;
   --green:#34c77b;
   --red:#ef5350;
   --banker:#d9534f;
@@ -613,9 +669,7 @@ button,input,select{font:inherit}
   background:var(--panel);border:1px solid var(--line);
   border-radius:20px;padding:14px;margin-bottom:20px;
 }
-.table-picker{
-  display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;
-}
+.table-picker{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 .table-picker select{
   flex:1;min-width:170px;background:var(--panel2);color:var(--text);
   border:1px solid var(--line);border-radius:11px;padding:9px 11px;
@@ -628,18 +682,14 @@ button,input,select{font:inherit}
 }
 .mini-btn:active{transform:scale(.97)}
 
-.recent-strip{
-  background:var(--panel2);border:1px solid var(--line);
-  border-radius:16px;padding:12px;margin-bottom:11px;
-}
+.recent-strip{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:11px}
 .recent-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
 .recent-lbl{font-size:10.5px;font-weight:800;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
 .beads{display:flex;align-items:center;gap:4px;overflow-x:auto}
 .beads::-webkit-scrollbar{display:none}
 .bead{
   width:20px;height:20px;border-radius:50%;flex:0 0 20px;
-  display:grid;place-items:center;font-size:9.5px;font-weight:800;
-  border:1.5px solid transparent;
+  display:grid;place-items:center;font-size:9.5px;font-weight:800;border:1.5px solid transparent;
 }
 .bead.B{background:#2d1618;border-color:#7d3338;color:#f3a6a8}
 .bead.P{background:#152033;border-color:#2f538a;color:#9cc2ff}
@@ -654,22 +704,15 @@ button,input,select{font:inherit}
 
 .sub-tabs{
   display:grid;grid-template-columns:1fr 1fr;gap:6px;
-  background:var(--panel2);border:1px solid var(--line);
-  border-radius:14px;padding:4px;margin-bottom:12px;
+  background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:12px;
 }
 .sub-tab{
   border:1px solid transparent;background:transparent;color:var(--muted);
-  border-radius:10px;padding:9px;font-size:13px;font-weight:700;cursor:pointer;
-  transition:.15s;
+  border-radius:10px;padding:9px;font-size:13px;font-weight:700;cursor:pointer;transition:.15s;
 }
-.sub-tab.active{
-  background:var(--panel3);border-color:#444454;color:var(--text);
-}
+.sub-tab.active{background:var(--panel3);border-color:#444454;color:var(--text)}
 
-.hist-box{
-  background:var(--panel2);border:1px solid var(--line);
-  border-radius:16px;padding:13px;
-}
+.hist-box{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:13px}
 .hist-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
 .hist-head h4{margin:0;font-size:15px;font-weight:800}
 .tbl-chip{
@@ -679,8 +722,7 @@ button,input,select{font:inherit}
 
 .acc-card{
   display:flex;align-items:center;gap:14px;
-  background:var(--panel);border:1px solid var(--line);
-  border-radius:14px;padding:12px 14px;margin-bottom:9px;
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:9px;
 }
 .ring-wrap{position:relative;width:50px;height:50px;flex:0 0 50px}
 .ring-wrap svg{width:50px;height:50px;transform:rotate(-90deg)}
@@ -889,13 +931,13 @@ button,input,select{font:inherit}
   <section class="actions">
     <button class="action" onclick="openEndpoint('/api/dudoan','Dự đoán tất cả bàn')"><span class="ico">🎯</span><b>Dự đoán tất cả bàn</b><small>Banker / Player và độ tin cậy</small></button>
     <button class="action" onclick="openEndpoint('/api/thongke','Thống kê đúng / sai')"><span class="ico">📈</span><b>Thống kê đúng / sai</b><small>Tỉ lệ chính xác và chuỗi sai</small></button>
-    <button class="action" onclick="openEndpoint('/tables','Danh sách bàn')"><span class="ico">🎲</span><b>Danh sách bàn</b><small>Mã bàn và lịch sử kết quả</small></button>
-    <button class="action" onclick="openEndpoint('/api/session/login','Phiên Login / Game URL')"><span class="ico">🔑</span><b>Phiên Login</b><small>Xem trạng thái game_url hiện tại</small></button>
+    <button class="action" onclick="openEndpoint('/tables','Tất cả bàn hiện có')"><span class="ico">🎲</span><b>Tất cả bàn hiện có</b><small>Danh sách bàn và độ dài cầu</small></button>
+    <button class="action" onclick="openEndpoint('/api/session/login?refresh=1','Làm mới Login / Game URL')"><span class="ico">🔑</span><b>Login lấy Game URL</b><small>Gọi login mở phiên mới</small></button>
   </section>
 
   <div class="section-head"><h3>🔎 TRA CỨU BÀN</h3><span>Nhập mã bàn để xem riêng</span></div>
   <div class="lookup">
-    <input id="tableId" placeholder="Nhập mã bàn, ví dụ: Baccarat C06 hoặc 6" autocomplete="off">
+    <input id="tableId" placeholder="Nhập mã bàn, ví dụ: Baccarat C06" autocomplete="off">
     <button class="primary" onclick="lookup('dudoan')">Dự đoán</button>
     <button class="primary" onclick="lookup('thongke')">Thống kê</button>
   </div>
@@ -1021,7 +1063,7 @@ function renderTableHistory(d) {
 
   const hands = d.hands || [];
   if (!hands.length) {
-    $('handsList').innerHTML = '<div style="padding:18px;text-align:center;color:var(--muted);font-size:12.5px">Chưa có lịch sử ván cho bàn này (đẩy cầu qua /api/ingest hoặc cấu hình upstream).</div>';
+    $('handsList').innerHTML = '<div style="padding:18px;text-align:center;color:var(--muted);font-size:12.5px">Chưa có cầu cho bàn này. Hãy bấm "Login lấy Game URL", mở game_url để lấy danh sách bàn rồi đẩy qua /api/ingest (hoặc đặt BCR_TABLES_URL).</div>';
   } else {
     $('handsList').innerHTML = hands.map(h => {
       const pLbl = h.du_doan_code === 'B' ? 'Banker' : 'Player';
@@ -1074,7 +1116,7 @@ async function refreshAll(manual = false) {
   try {
     const dd = await getJSON('/api/dudoan' + q);
     const list = dd.data || [];
-    $('tables').textContent = dd.count ?? list.length ?? health.cached_tables ?? 0;
+    $('tables').textContent = dd.count ?? list.length ?? 0;
     setStatus(true, dd.source === 'stale' ? 'Dữ liệu cache cũ' : 'Hệ thống hoạt động');
 
     if (list.length) {
@@ -1232,25 +1274,32 @@ def api_ingest():
             return jsonify({"success": False, "error": "Unauthorized ingest token"}), 401
 
     body = request.get_json(silent=True)
-    if not isinstance(body, dict):
+    if body is None:
         return jsonify({"success": False, "error": "Invalid JSON body"}), 400
 
-    items = body.get("data") if isinstance(body.get("data"), list) else (
-        body.get("tables") if isinstance(body.get("tables"), list) else [body]
-    )
+    items = _extract_table_list(body)
+    if not items and isinstance(body, dict):
+        items = [body]
 
     saved = 0
+    saved_tables = []
     with _lock:
         for item in items:
             norm = _normalize_table_item(item)
             if norm:
                 _pushed_tables[norm["table"].upper()] = norm
                 saved += 1
+                saved_tables.append(norm["table"])
 
     if saved == 0:
         return jsonify({"success": False, "error": "Không có dữ liệu bàn hợp lệ để cập nhật"}), 400
 
-    return jsonify({"success": True, "saved": saved, "total_pushed": len(_pushed_tables)})
+    return jsonify({
+        "success": True,
+        "saved": saved,
+        "tables": saved_tables,
+        "total_pushed": len(_pushed_tables),
+    })
 
 
 @app.route("/report.html", methods=["GET", "POST"])
@@ -1313,7 +1362,7 @@ def health():
         "cached_tables": cached_cnt,
         "pushed_tables": pushed_cnt,
         "cache_age": cache_age,
-        "upstream_configured": bool(API_URL),
+        "tables_url_configured": bool(TABLES_URL),
         "login_configured": bool(GAME_TOKEN and GAME_NEW_JWT),
         "has_game_url": has_game_url,
         "session_updated_at": session_updated,
@@ -1333,14 +1382,23 @@ def list_tables():
     if tables is None:
         msg = "Không kết nối được upstream" if "error:" in str(src) else src
         return jsonify({"success": False, "error": msg}), 502
+
+    with _lock:
+        game_url = _session_state.get("game_url")
+
     return jsonify({
         "success": True,
         "source": src,
         "count": len(tables),
+        "game_url": game_url,
         "data": [
             {
                 "table": t.get("table"),
+                "status": t.get("status", "active"),
+                "shoeId": t.get("shoeId", ""),
+                "round": t.get("round", ""),
                 "length": len(_seq(t.get("result", ""))),
+                "result": t.get("result", ""),
                 "last_result": str(t.get("result", ""))[-5:],
             }
             for t in tables
@@ -1580,5 +1638,5 @@ def backtest_route():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    log.info("Starting BCR API on port %d (login=%s)", port, LOGIN_URL)
+    log.info("Starting BCR API on port %d (login=%s, tables_url=%s)", port, LOGIN_URL, TABLES_URL or "<none>")
     app.run(host="0.0.0.0", port=port, debug=False)
