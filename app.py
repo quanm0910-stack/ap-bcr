@@ -25,30 +25,21 @@ LOGIN_URL = os.environ.get(
     "http://222.255.182.114:8080/v1/s/-huRVeS7ITJVYg9L/tables",
 ).strip()
 
-# Endpoint lấy danh sách tất cả các bàn (nếu có); fallback sang BCR_UPSTREAM nếu đặt
+# Endpoint lấy danh sách tất cả các bàn
 TABLES_URL = (
     os.environ.get("BCR_TABLES_URL")
     or os.environ.get("BCR_UPSTREAM")
-    or ""
+    or "http://222.255.182.114:8080/v1/s/-huRVeS7ITJVYg9L/tables"
 ).strip()
 
-AUTO_LOGIN = os.environ.get("BCR_AUTO_LOGIN", "1").strip().lower() in ("1", "true", "yes")
+AUTO_LOGIN = os.environ.get("BCR_AUTO_LOGIN", "0").strip().lower() in ("1", "true", "yes")
 INGEST_TOKEN = os.environ.get("BCR_INGEST_TOKEN", "").strip()
 
 GAME_UID = int(os.environ.get("GAME_UID", "255173437"))
-GAME_TOKEN = os.environ.get(
-    "GAME_TOKEN",
-    "a2f93f406510510275141796702639436047850",
-).strip()
-GAME_NEW_JWT = os.environ.get(
-    "GAME_NEW_JWT",
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE4MjgyMzg2MzksImV4dEluZm8iOnsiYnJvd3NlcmZpbmdlcmlkIjoiR0VFMy0wMS02ZjBhN2M2ZTYwYzhjODhhYzk5YTAyNGM0NTM5YjZmMDQ2YTc5ZWQwYTQzM2E3YTkzODJlZjA2NzdiNzc4YWNiIiwiY2xpZW50aXAiOiIyMDAxOmVlMDoyMjM6MzdkYTpiN2NlOmQ3NjA6MjU5YzozNGRjIiwiZGV2aWNlIjoiODMzYzhjNTYtNjE3Zi00OWNhLTgyY2ItNGUwOGU0YjMzOTAwIiwiZGV2aWNldHlwZSI6IjEiLCJ4LWRldmljZSI6IjItMSJ9LCJ1IjoiMjU1MTczNDM3IiwidiI6IjE3OTY3MDI2MzkifQ.mO_R0YVNx02EOfijSAcDSsoY6yuY9D_PWoHG6ZlI934",
-).strip()
+GAME_TOKEN = os.environ.get("GAME_TOKEN", "").strip()
+GAME_NEW_JWT = os.environ.get("GAME_NEW_JWT", "").strip()
 GAME_DEVICE = os.environ.get("GAME_DEVICE", "833c8c56-617f-49ca-82cb-4e08e4b33900").strip()
-GAME_FINGER_ID = os.environ.get(
-    "GAME_FINGER_ID",
-    "GEE3-01-6f0a7c6e60c8c88ac99a024c4539b6f046a79ed0a433a7a9382ef0677b778acb",
-).strip()
+GAME_FINGER_ID = os.environ.get("GAME_FINGER_ID", "").strip()
 GAME_INIT_VERSION = int(os.environ.get("GAME_INIT_VERSION", "1796961571000"))
 
 WINDOW_SIZE = max(1, int(os.environ.get("BCR_WINDOW", "15")))
@@ -89,175 +80,56 @@ def _safe_int(val, default):
 
 
 def _build_hall_headers(overrides=None):
-    overrides = overrides or {}
-    now_sec = int(time.time())
-    now_ms = int(time.time() * 1000)
-    uid = _safe_int(overrides.get("uid"), GAME_UID)
-    token = (overrides.get("token") or GAME_TOKEN).strip()
-    new_jwt = (overrides.get("newJwt") or GAME_NEW_JWT).strip()
-    device_id = (overrides.get("device") or GAME_DEVICE).strip()
-    finger_id = (overrides.get("browserfingerid") or GAME_FINGER_ID).strip()
-
-    x_object_id = json.dumps(
-        {
-            "uid": uid,
-            "browserLanguage": "vi",
-            "init": {
-                "device": device_id,
-                "created": _safe_int(overrides.get("created"), now_ms - 10000),
-                "version": GAME_INIT_VERSION,
-            },
-        },
-        separators=(",", ":"),
-    )
-
+    # Header đơn giản, đủ để gọi API mới (không cần token phức tạp)
     return {
         "Accept": "application/json, text/plain, */*",
         "Content-Type": "application/json",
-        "x-object-id": x_object_id,
-        "platformType": "5",
-        "deviceType": "1",
-        "x-data-mode": "plain",
         "accept-language": "vi",
-        "x-request-id": str(overrides.get("x-request-id") or uuid.uuid4()),
-        "currency": "VND",
-        "timestamp": str(_safe_int(overrides.get("timestamp"), now_sec)),
-        "siteCode": "3780",
-        "language": "vi",
-        "token": token,
-        "newJwt": new_jwt,
-        "x-device": "2-1",
-        "deviceModel": "Samsung SM-A266B",
-        "physicalDeviceModel": "Samsung SM-A266B",
-        "operatingSystem": "Android",
-        "deviceBrand": "Samsung",
-        "browserType": "Mobile Chrome v139.0.0.0",
-        "appSystem": "Android 17.0.0",
-        "device": device_id,
-        "domain": "xx8a44.com",
-        "webauthnDomain": "xx8a44.com",
-        "clienttimezone": "+7",
-        "x-custom-referer": "https://xx8a44.com/home/subgame?gameCategoryId=4&platformId=1012",
-        "x-version": "7.6.137",
-        "appVersion": "v7.6.137",
-        "browserfingerid": finger_id,
         "User-Agent": "Mozilla/5.0 (Linux; Android 17.0.0; SM-A266B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36",
     }
 
 
 def perform_login(overrides=None):
-    overrides = overrides or {}
-    now_sec = int(time.time())
-    token = (overrides.get("token") or GAME_TOKEN).strip()
-    new_jwt = (overrides.get("newJwt") or GAME_NEW_JWT).strip()
-
-    if not token or not new_jwt:
-        err = "Thiếu GAME_TOKEN hoặc GAME_NEW_JWT"
-        with _lock:
-            _session_state["last_error"] = err
-        return False, err
-
-    payload = {
-        "os_type": _safe_int(overrides.get("os_type"), 2),
-        "gameid": _safe_int(overrides.get("gameid"), 10120000),
-        "platfromid": _safe_int(overrides.get("platfromid"), 1012),
-        "exitUrl": str(overrides.get("exitUrl") or ""),
-        "time": _safe_int(overrides.get("time"), now_sec),
-    }
-    headers = _build_hall_headers(overrides)
-
-    try:
-        r = requests.post(LOGIN_URL, headers=headers, json=payload, timeout=HTTP_TIMEOUT)
-        r.raise_for_status()
-        js = r.json()
-        data = js.get("data") if isinstance(js, dict) else {}
-        game_url = None
-        if isinstance(data, dict):
-            game_url = data.get("game_url")
-            if not game_url and isinstance(data.get("url"), list) and data["url"]:
-                first_u = data["url"][0]
-                game_url = first_u.get("url") if isinstance(first_u, dict) else first_u
-
-        if not isinstance(js, dict) or js.get("code") != 1 or not game_url:
-            err = f"Login thất bại: code={js.get('code') if isinstance(js, dict) else None}, msg={js.get('msg') if isinstance(js, dict) else 'invalid json'}"
-            with _lock:
-                _session_state["last_error"] = err
-            return False, err
-
-        now_iso = datetime.now().isoformat()
-        info = {
-            "game_url": game_url,
-            "socket_url": data.get("socket_url") if isinstance(data, dict) else None,
-            "updated_at": now_iso,
-            "ts": time.time(),
-            "last_error": None,
-        }
-        with _lock:
-            _session_state.update(info)
-        return True, info
-    except Exception as e:
-        err = f"{type(e).__name__}: {e}"
-        log.warning("perform_login error: %s", err)
-        with _lock:
-            _session_state["last_error"] = err
-        return False, err
+    """Giữ lại để tương thích route /api/session/login, nhưng API mới không cần login."""
+    err = "API mới không yêu cầu login (truy cập trực tiếp endpoint /tables)."
+    with _lock:
+        _session_state["last_error"] = err
+    return False, err
 
 
 def _extract_table_list(payload):
-    """Bóc tách danh sách bàn từ nhiều dạng JSON phổ biến."""
+    """Bóc tách danh sách bàn từ JSON của API mới (dạng {"success": true, "data": [...]})."""
     if isinstance(payload, list):
         return payload
     if not isinstance(payload, dict):
         return []
 
-    for key in ("tables", "tableList", "table_list", "rooms", "roomList", "list", "items", "data"):
-        val = payload.get(key)
-        if isinstance(val, list):
-            # Kiểm tra xem phần tử có giống bàn không (hoặc nếu key là 'data' và chứa dict lồng)
-            if val and isinstance(val[0], dict):
-                return val
-            if key != "data":
-                return val
-        elif isinstance(val, dict):
-            nested = _extract_table_list(val)
-            if nested:
-                return nested
+    data = payload.get("data")
+    if isinstance(data, list):
+        return data
+
     return []
 
 
 def _parse_history_seq(item):
-    """Chuẩn hóa lịch sử ván từ chuỗi BPBT, list, hoặc mảng road/history object."""
-    for k in ("result", "history", "road", "beadRoad", "bigRoad", "records", "results", "seq"):
-        raw = item.get(k)
-        if raw is None:
-            continue
-        if isinstance(raw, list):
-            out = []
-            for el in raw:
-                if isinstance(el, dict):
-                    v = str(
-                        el.get("result")
-                        or el.get("winner")
-                        or el.get("side")
-                        or el.get("val")
-                        or ""
-                    ).upper()
-                else:
-                    v = str(el).upper()
-                if v in ("B", "P", "T"):
-                    out.append(v)
-                elif v in ("BANKER", "庄"):
-                    out.append("B")
-                elif v in ("PLAYER", "闲"):
-                    out.append("P")
-                elif v in ("TIE", "和"):
-                    out.append("T")
-            if out:
-                return "".join(out)
-        elif isinstance(raw, str):
-            seq = "".join(c for c in raw.upper() if c in ("B", "P", "T"))
-            if seq:
-                return seq
+    """Chuẩn hóa lịch sử ván. API mới trả về sẵn chuỗi result dạng 'PBPBP...'."""
+    if not isinstance(item, dict):
+        return ""
+    raw = item.get("result")
+    if raw is None:
+        return ""
+    if isinstance(raw, list):
+        out = []
+        for el in raw:
+            if isinstance(el, dict):
+                v = str(el.get("result") or el.get("winner") or el.get("side") or "").upper()
+            else:
+                v = str(el).upper()
+            if v in ("B", "P", "T"):
+                out.append(v)
+        return "".join(out)
+    if isinstance(raw, str):
+        return "".join(c for c in raw.upper() if c in ("B", "P", "T"))
     return ""
 
 
@@ -265,29 +137,20 @@ def _normalize_table_item(item):
     if not isinstance(item, dict):
         return None
 
-    tbl = (
-        item.get("table")
-        or item.get("tableName")
-        or item.get("table_name")
-        or item.get("tableId")
-        or item.get("table_id")
-        or item.get("roomName")
-        or item.get("roomId")
-        or item.get("id")
-        or item.get("name")
-    )
+    tbl = item.get("table")
     if tbl is None or str(tbl).strip() == "":
         return None
 
     res_str = _parse_history_seq(item)
+
     return {
         "table": str(tbl).strip(),
         "result": res_str,
-        "shoeId": str(item.get("shoeId") or item.get("shoe_id") or item.get("shoe") or ""),
-        "round": str(item.get("round") or item.get("roundId") or item.get("round_id") or ""),
-        "status": str(item.get("status") or item.get("state") or "active"),
-        "countdown": item.get("countdown") if item.get("countdown") is not None else item.get("timeLeft"),
-        "updated_at": item.get("updated_at") or datetime.now().isoformat(),
+        "shoeId": str(item.get("shoeId") or ""),
+        "round": str(item.get("round") or ""),
+        "status": str(item.get("status") or "active"),
+        "countdown": item.get("countdown"),
+        "updated_at": datetime.now().isoformat(),
     }
 
 
@@ -316,9 +179,6 @@ def _fetch_remote_tables(force=False):
         for attempt in range(1, HTTP_RETRIES + 1):
             try:
                 r = session.get(TABLES_URL, headers=headers, timeout=HTTP_TIMEOUT)
-                if r.status_code in (401, 403) and AUTO_LOGIN:
-                    perform_login()
-                    r = session.get(TABLES_URL, headers=_build_hall_headers(), timeout=HTTP_TIMEOUT)
                 r.raise_for_status()
                 js = r.json()
                 raw_list = _extract_table_list(js)
@@ -349,13 +209,6 @@ def _fetch_tables(force: bool = False):
 
     if cached_valid:
         return _merge_with_pushed(cached_data), "cache"
-
-    if AUTO_LOGIN:
-        with _lock:
-            sess_ts = _session_state["ts"]
-            has_url = bool(_session_state.get("game_url"))
-        if (not has_url) or ((now - sess_ts) > 1800):
-            perform_login()
 
     if not TABLES_URL:
         if has_pushed:
@@ -1063,7 +916,7 @@ function renderTableHistory(d) {
 
   const hands = d.hands || [];
   if (!hands.length) {
-    $('handsList').innerHTML = '<div style="padding:18px;text-align:center;color:var(--muted);font-size:12.5px">Chưa có cầu cho bàn này. Hãy bấm "Login lấy Game URL", mở game_url để lấy danh sách bàn rồi đẩy qua /api/ingest (hoặc đặt BCR_TABLES_URL).</div>';
+    $('handsList').innerHTML = '<div style="padding:18px;text-align:center;color:var(--muted);font-size:12.5px">Chưa có cầu cho bàn này. Hãy bấm "Làm mới" để tải lại dữ liệu.</div>';
   } else {
     $('handsList').innerHTML = hands.map(h => {
       const pLbl = h.du_doan_code === 'B' ? 'Banker' : 'Player';
@@ -1231,34 +1084,11 @@ def index():
 
 @app.route("/api/session/login", methods=["GET", "POST"])
 def api_session_login():
-    body = request.get_json(silent=True) if request.method == "POST" else {}
-    body = body if isinstance(body, dict) else {}
-    force_refresh = (
-        request.args.get("refresh") in ("1", "true", "yes")
-        or bool(body.get("refresh"))
-        or request.method == "POST"
-        or not _session_state.get("game_url")
-    )
-
-    if not force_refresh:
-        with _lock:
-            if _session_state.get("game_url"):
-                return _json_response({
-                    "success": True,
-                    "source": "session_cache",
-                    "game_url": _session_state["game_url"],
-                    "socket_url": _session_state["socket_url"],
-                    "updated_at": _session_state["updated_at"],
-                })
-
-    ok, res = perform_login(overrides=body)
-    if not ok:
-        return _json_response({"success": False, "error": res}, status=502)
-
+    # API mới không cần login, trả thông báo để UI không bị lỗi
     return _json_response({
-        "success": True,
-        "source": "fresh_login",
-        **res,
+        "success": False,
+        "error": "API mới không cần login. Dữ liệu được lấy trực tiếp từ /tables.",
+        "source": "no_login_required"
     })
 
 
@@ -1352,9 +1182,6 @@ def health():
         cached_cnt = len(_cache["data"]) if _cache["data"] else 0
         cache_age = int(time.time() - _cache["ts"]) if _cache["ts"] else None
         pushed_cnt = len(_pushed_tables)
-        has_game_url = bool(_session_state.get("game_url"))
-        session_updated = _session_state.get("updated_at")
-        last_login_err = _session_state.get("last_error")
 
     return jsonify({
         "status": "ok",
@@ -1363,10 +1190,10 @@ def health():
         "pushed_tables": pushed_cnt,
         "cache_age": cache_age,
         "tables_url_configured": bool(TABLES_URL),
-        "login_configured": bool(GAME_TOKEN and GAME_NEW_JWT),
-        "has_game_url": has_game_url,
-        "session_updated_at": session_updated,
-        "last_login_error": last_login_err,
+        "login_configured": False,
+        "has_game_url": False,
+        "session_updated_at": None,
+        "last_login_error": "Không cần thiết (API mới)",
     })
 
 
@@ -1383,14 +1210,10 @@ def list_tables():
         msg = "Không kết nối được upstream" if "error:" in str(src) else src
         return jsonify({"success": False, "error": msg}), 502
 
-    with _lock:
-        game_url = _session_state.get("game_url")
-
     return jsonify({
         "success": True,
         "source": src,
         "count": len(tables),
-        "game_url": game_url,
         "data": [
             {
                 "table": t.get("table"),
@@ -1638,5 +1461,5 @@ def backtest_route():
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    log.info("Starting BCR API on port %d (login=%s, tables_url=%s)", port, LOGIN_URL, TABLES_URL or "<none>")
+    log.info("Starting BCR API on port %d (tables_url=%s)", port, TABLES_URL)
     app.run(host="0.0.0.0", port=port, debug=False)
