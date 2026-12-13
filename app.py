@@ -22,7 +22,7 @@ from predictor import SmartBCRPredictor, backtest
 
 LOGIN_URL = os.environ.get(
     "BCR_LOGIN_URL",
-    "https://exyyswly.xyz/hall/api/gameCenter/gameApi/login",
+    "http://222.255.182.114:8080/v1/s/-huRVeS7ITJVYg9L/tables",
 ).strip()
 
 # Endpoint lấy danh sách tất cả các bàn (nếu có); fallback sang BCR_UPSTREAM nếu đặt
