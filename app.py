@@ -7,21 +7,18 @@ import os
 import time
 import logging
 import json
-import html as html_lib
 from datetime import datetime
 from threading import Lock
 
 import requests
 from flask import Flask, request, jsonify, Response
-from flask_cors import CORS  # <--- THÊM THƯ VIỆN CORS
+from flask_cors import CORS
 import urllib3
 
-# Tắt cảnh báo SSL (vì API đích có thể dùng http hoặc chứng chỉ tự ký)
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-from predictor import SmartBCRPredictor, backtest
+from predictor import SmartBCRPredictor, backtest  # noqa: F401
 
-# Đường dẫn API mới
 TABLES_URL = os.environ.get(
     "BCR_TABLES_URL",
     "http://222.255.182.114:8080/v1/s/-huRVeS7ITJVYg9L/tables"
@@ -40,22 +37,21 @@ logging.basicConfig(
 log = logging.getLogger("bcr-api")
 
 app = Flask(__name__)
-CORS(app) # <--- KÍCH HOẠT CORS CHO TOÀN BỘ CÁC ROUTE
+CORS(app)
 app.config["JSON_AS_ASCII"] = False
 _START_TIME = time.time()
 
 _lock = Lock()
 _cache = {"data": None, "ts": 0.0}
-_pushed_tables = {}
+_pushed_tables = {}  # noqa: F841
 
 
-def _safe_int(val, default):
-    try:
-        if val is None or val == "":
-            return default
-        return int(val)
-    except (TypeError, ValueError):
-        return default
+def _get_table_query():
+    """Hỗ trợ cả ?table=c07 lẫn ?=c07"""
+    val = request.args.get("table")
+    if val is None or str(val).strip() == "":
+        val = request.args.get("")
+    return (val or "").strip()
 
 
 def _build_hall_headers():
@@ -98,31 +94,31 @@ def _normalize_table_item(item):
     }
 
 
-def _fetch_remote_tables(force=False):
+def _fetch_remote_tables(force=False):  # noqa: ARG001
     last_err = None
     headers = _build_hall_headers()
-    
+
     for attempt in range(1, HTTP_RETRIES + 1):
         try:
             r = requests.get(TABLES_URL, headers=headers, timeout=HTTP_TIMEOUT, verify=False)
             r.raise_for_status()
-            
+
             js = r.json()
             raw_list = _extract_table_list(js)
-            
+
             normalized = []
             for item in raw_list:
                 norm = _normalize_table_item(item)
                 if norm:
                     normalized.append(norm)
-                    
+
             return normalized, None
         except Exception as e:
             last_err = f"{type(e).__name__}: {e}"
             log.warning(f"Lỗi fetch API (lần {attempt}/{HTTP_RETRIES}): {last_err}")
             if attempt < HTTP_RETRIES:
                 time.sleep(1)
-                
+
     return None, last_err
 
 
@@ -258,6 +254,16 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
     next_pred = pred.predict()
     hands.reverse()
 
+    next_pred_obj = None
+    if next_pred:
+        next_pred_obj = {
+            "du_doan": "BANKER" if next_pred["rec"] == "B" else "PLAYER",
+            "code": next_pred["rec"],
+            "conf": _round(next_pred["conf"] * 100),
+            "probB": _round(next_pred["probB"] * 100),
+            "probP": _round(next_pred["probP"] * 100),
+        }
+
     return {
         "total_hands": len(seq), "evaluated_hands": total_eval,
         "correct": correct_count, "wrong": wrong_count,
@@ -265,13 +271,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
         "banker_hits": banker_hit_count, "banker_total": banker_pred_count,
         "max_win_streak": max_win_streak, "max_lose_streak": max_lose_streak,
         "recent_14": seq[-14:], "full_seq": seq,
-        "next_prediction": {
-            "du_doan": "BANKER" if next_pred["rec"] == "B" else "PLAYER",
-            "code": next_pred["rec"],
-            "conf": _round(next_pred["conf"] * 100),
-            "probB": _round(next_pred["probB"] * 100),
-            "probP": _round(next_pred["probP"] * 100),
-        },
+        "next_prediction": next_pred_obj,
         "hands": hands,
     }
 
@@ -534,7 +534,7 @@ button,input,select{font:inherit}
 
   <div class="section-head"><h3>🔎 TRA CỨU BÀN</h3><span>Nhập mã bàn để xem riêng</span></div>
   <div class="lookup">
-    <input id="tableId" placeholder="Nhập mã bàn, ví dụ: 11" autocomplete="off">
+    <input id="tableId" placeholder="Nhập mã bàn, ví dụ: c07 hoặc 11" autocomplete="off">
     <button class="primary" onclick="lookup('dudoan')">Dự đoán</button>
     <button class="primary" onclick="lookup('thongke')">Thống kê</button>
   </div>
@@ -849,7 +849,7 @@ def api_dudoan():
     if tables is None:
         return jsonify({"success": False, "error": src}), 502
 
-    table_q = (request.args.get("table") or "").strip()
+    table_q = _get_table_query()
     if table_q:
         tables = [t for t in tables if str(t.get("table", "")).upper() == table_q.upper()]
         if not tables:
@@ -893,7 +893,7 @@ def api_history():
     if tables is None:
         return jsonify({"success": False, "error": src}), 502
 
-    table_q = (request.args.get("table") or "").strip()
+    table_q = _get_table_query()
     if table_q:
         match = next((t for t in tables if str(t.get("table", "")).upper() == table_q.upper()), None)
         if not match:
@@ -910,11 +910,12 @@ def api_history():
 
 @app.route("/api/thongke", methods=["GET"])
 def api_thongke():
-    tables, src = _fetch_tables()
+    force = request.args.get("force") in ("1", "true", "yes")
+    tables, src = _fetch_tables(force=force)
     if tables is None:
         return jsonify({"success": False, "error": src}), 502
 
-    table_q = (request.args.get("table") or "").strip()
+    table_q = _get_table_query()
     if table_q:
         tables = [t for t in tables if str(t.get("table", "")).upper() == table_q.upper()]
         if not tables:
@@ -928,16 +929,27 @@ def api_thongke():
             continue
         correct, wrong, total, max_streak = r
         acc = (correct / total * 100.0) if total > 0 else 0.0
+        hist = _history_for_seq(seq)
 
         stats.append({
-            "bàn": t.get("table"), "lịch_sử": len(seq),
-            "đúng": f"{correct} ✅", "sai": f"{wrong} ❌",
-            "tổng": total, "_acc_num": round(acc, 4),
-            "tỉ_lệ": f"{_round(acc)}%", "chuỗi_sai": max_streak,
+            "bàn": t.get("table"),
+            "table": t.get("table"),
+            "lịch_sử": len(seq),
+            "đúng": f"{correct} ✅",
+            "sai": f"{wrong} ❌",
+            "tổng": total,
+            "_acc_num": round(acc, 4),
+            "tỉ_lệ": f"{_round(acc)}%",
+            "chuỗi_sai": max_streak,
+            "chuỗi_đúng_max": hist["max_win_streak"],
+            "mốc_banker": f"{hist['banker_hits']}/{hist['banker_total']}",
+            "next_prediction": hist["next_prediction"],
+            "hands": hist["hands"],
         })
 
     stats.sort(key=lambda x: x["_acc_num"], reverse=True)
-    for s in stats: s.pop("_acc_num", None)
+    for s in stats:
+        s.pop("_acc_num", None)
 
     return _json_response({"success": True, "source": src, "count": len(stats), "data": stats})
 
@@ -960,7 +972,6 @@ def list_tables():
 
 @app.route("/api/session/login", methods=["GET", "POST"])
 def api_session_login():
-    # Giả lập route login trả về thành công để giao diện không báo lỗi
     return _json_response({
         "success": True,
         "message": "Không cần login cho API mới.",
