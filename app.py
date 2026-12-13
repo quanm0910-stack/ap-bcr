@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-BCR Baccarat Predictor API — Complete & Fixed
+BCR Baccarat Predictor API — Complete, Fixed & CORS Enabled
 """
 
 import os
@@ -13,6 +13,7 @@ from threading import Lock
 
 import requests
 from flask import Flask, request, jsonify, Response
+from flask_cors import CORS  # <--- THÊM THƯ VIỆN CORS
 import urllib3
 
 # Tắt cảnh báo SSL (vì API đích có thể dùng http hoặc chứng chỉ tự ký)
@@ -39,6 +40,7 @@ logging.basicConfig(
 log = logging.getLogger("bcr-api")
 
 app = Flask(__name__)
+CORS(app) # <--- KÍCH HOẠT CORS CHO TOÀN BỘ CÁC ROUTE
 app.config["JSON_AS_ASCII"] = False
 _START_TIME = time.time()
 
