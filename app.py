@@ -1,14 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-BCR Baccarat Predictor API — Fix lấy tất cả các bàn + Login game_url
-- Hỗ trợ giao diện HTML & xuất/tải file HTML báo cáo (/report.html)
-- Có lịch sử (>= 1 ván) là có dự đoán, có dự đoán là có thống kê đối chiếu
-- Hỗ trợ /api/session/login, /api/tables/sync, /api/ingest và cấu hình BCR_TABLES_URL
+BCR Baccarat Predictor API — Complete & Fixed
 """
 
 import os
 import time
-import uuid
 import logging
 import json
 import html as html_lib
@@ -17,35 +13,23 @@ from threading import Lock
 
 import requests
 from flask import Flask, request, jsonify, Response
+import urllib3
+
+# Tắt cảnh báo SSL (vì API đích có thể dùng http hoặc chứng chỉ tự ký)
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 from predictor import SmartBCRPredictor, backtest
 
-LOGIN_URL = os.environ.get(
-    "BCR_LOGIN_URL",
-    "http://222.255.182.114:8080/v1/s/-huRVeS7ITJVYg9L/tables",
+# Đường dẫn API mới
+TABLES_URL = os.environ.get(
+    "BCR_TABLES_URL",
+    "http://222.255.182.114:8080/v1/s/-huRVeS7ITJVYg9L/tables"
 ).strip()
-
-# Endpoint lấy danh sách tất cả các bàn
-TABLES_URL = (
-    os.environ.get("BCR_TABLES_URL")
-    or os.environ.get("BCR_UPSTREAM")
-    or "http://222.255.182.114:8080/v1/s/-huRVeS7ITJVYg9L/tables"
-).strip()
-
-AUTO_LOGIN = os.environ.get("BCR_AUTO_LOGIN", "0").strip().lower() in ("1", "true", "yes")
-INGEST_TOKEN = os.environ.get("BCR_INGEST_TOKEN", "").strip()
-
-GAME_UID = int(os.environ.get("GAME_UID", "255173437"))
-GAME_TOKEN = os.environ.get("GAME_TOKEN", "").strip()
-GAME_NEW_JWT = os.environ.get("GAME_NEW_JWT", "").strip()
-GAME_DEVICE = os.environ.get("GAME_DEVICE", "833c8c56-617f-49ca-82cb-4e08e4b33900").strip()
-GAME_FINGER_ID = os.environ.get("GAME_FINGER_ID", "").strip()
-GAME_INIT_VERSION = int(os.environ.get("GAME_INIT_VERSION", "1796961571000"))
 
 WINDOW_SIZE = max(1, int(os.environ.get("BCR_WINDOW", "15")))
 CACHE_TTL = max(1, int(os.environ.get("BCR_CACHE_TTL", "5")))
-HTTP_TIMEOUT = max(2, int(os.environ.get("BCR_HTTP_TIMEOUT", "12")))
-HTTP_RETRIES = max(1, int(os.environ.get("BCR_HTTP_RETRIES", "2")))
+HTTP_TIMEOUT = max(5, int(os.environ.get("BCR_HTTP_TIMEOUT", "15")))
+HTTP_RETRIES = max(1, int(os.environ.get("BCR_HTTP_RETRIES", "3")))
 LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
 
 logging.basicConfig(
@@ -61,13 +45,6 @@ _START_TIME = time.time()
 _lock = Lock()
 _cache = {"data": None, "ts": 0.0}
 _pushed_tables = {}
-_session_state = {
-    "game_url": None,
-    "socket_url": None,
-    "updated_at": None,
-    "ts": 0.0,
-    "last_error": None,
-}
 
 
 def _safe_int(val, default):
@@ -79,58 +56,23 @@ def _safe_int(val, default):
         return default
 
 
-def _build_hall_headers(overrides=None):
-    # Header đơn giản, đủ để gọi API mới (không cần token phức tạp)
+def _build_hall_headers():
     return {
         "Accept": "application/json, text/plain, */*",
-        "Content-Type": "application/json",
-        "accept-language": "vi",
-        "User-Agent": "Mozilla/5.0 (Linux; Android 17.0.0; SM-A266B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36",
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
+        "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        "Referer": "http://222.255.182.114:8080/",
+        "Origin": "http://222.255.182.114:8080",
     }
 
 
-def perform_login(overrides=None):
-    """Giữ lại để tương thích route /api/session/login, nhưng API mới không cần login."""
-    err = "API mới không yêu cầu login (truy cập trực tiếp endpoint /tables)."
-    with _lock:
-        _session_state["last_error"] = err
-    return False, err
-
-
 def _extract_table_list(payload):
-    """Bóc tách danh sách bàn từ JSON của API mới (dạng {"success": true, "data": [...]})."""
-    if isinstance(payload, list):
-        return payload
     if not isinstance(payload, dict):
         return []
-
     data = payload.get("data")
     if isinstance(data, list):
         return data
-
     return []
-
-
-def _parse_history_seq(item):
-    """Chuẩn hóa lịch sử ván. API mới trả về sẵn chuỗi result dạng 'PBPBP...'."""
-    if not isinstance(item, dict):
-        return ""
-    raw = item.get("result")
-    if raw is None:
-        return ""
-    if isinstance(raw, list):
-        out = []
-        for el in raw:
-            if isinstance(el, dict):
-                v = str(el.get("result") or el.get("winner") or el.get("side") or "").upper()
-            else:
-                v = str(el).upper()
-            if v in ("B", "P", "T"):
-                out.append(v)
-        return "".join(out)
-    if isinstance(raw, str):
-        return "".join(c for c in raw.upper() if c in ("B", "P", "T"))
-    return ""
 
 
 def _normalize_table_item(item):
@@ -141,94 +83,67 @@ def _normalize_table_item(item):
     if tbl is None or str(tbl).strip() == "":
         return None
 
-    res_str = _parse_history_seq(item)
+    raw_res = str(item.get("result", "")).upper()
+    res_str = "".join([c for c in raw_res if c in ("B", "P", "T")])
 
     return {
         "table": str(tbl).strip(),
         "result": res_str,
-        "shoeId": str(item.get("shoeId") or ""),
-        "round": str(item.get("round") or ""),
-        "status": str(item.get("status") or "active"),
-        "countdown": item.get("countdown"),
+        "shoeId": str(item.get("shoeId", "")),
+        "round": str(item.get("round", "")),
+        "status": "active",
         "updated_at": datetime.now().isoformat(),
     }
 
 
-def _merge_with_pushed(upstream_tables):
-    with _lock:
-        merged = {}
-        for t in (upstream_tables or []):
-            norm = _normalize_table_item(t)
-            if norm:
-                merged[norm["table"].upper()] = norm
-        for key, pt in _pushed_tables.items():
-            if key in merged and not pt.get("result") and merged[key].get("result"):
-                continue
-            merged[key] = dict(pt)
-        return list(merged.values())
-
-
 def _fetch_remote_tables(force=False):
-    if not TABLES_URL:
-        return None, "missing_tables_url"
-
     last_err = None
-    session = requests.Session()
     headers = _build_hall_headers()
-    try:
-        for attempt in range(1, HTTP_RETRIES + 1):
-            try:
-                r = session.get(TABLES_URL, headers=headers, timeout=HTTP_TIMEOUT)
-                r.raise_for_status()
-                js = r.json()
-                raw_list = _extract_table_list(js)
-                normalized = []
-                for item in raw_list:
-                    norm = _normalize_table_item(item)
-                    if norm:
-                        normalized.append(norm)
-                return normalized, None
-            except Exception as e:
-                last_err = f"{type(e).__name__}: {e}"
-                log.warning("tables fetch attempt %d/%d failed: %s", attempt, HTTP_RETRIES, last_err)
-                if attempt < HTTP_RETRIES:
-                    time.sleep(0.4 * attempt)
-    finally:
-        session.close()
-
+    
+    for attempt in range(1, HTTP_RETRIES + 1):
+        try:
+            r = requests.get(TABLES_URL, headers=headers, timeout=HTTP_TIMEOUT, verify=False)
+            r.raise_for_status()
+            
+            js = r.json()
+            raw_list = _extract_table_list(js)
+            
+            normalized = []
+            for item in raw_list:
+                norm = _normalize_table_item(item)
+                if norm:
+                    normalized.append(norm)
+                    
+            return normalized, None
+        except Exception as e:
+            last_err = f"{type(e).__name__}: {e}"
+            log.warning(f"Lỗi fetch API (lần {attempt}/{HTTP_RETRIES}): {last_err}")
+            if attempt < HTTP_RETRIES:
+                time.sleep(1)
+                
     return None, last_err
 
 
 def _fetch_tables(force: bool = False):
     now = time.time()
     with _lock:
-        has_pushed = len(_pushed_tables) > 0
         cached_valid = (not force) and (_cache["data"] is not None) and ((now - _cache["ts"]) < CACHE_TTL)
         cached_data = list(_cache["data"]) if _cache["data"] is not None else None
         cached_ts = _cache["ts"]
 
     if cached_valid:
-        return _merge_with_pushed(cached_data), "cache"
-
-    if not TABLES_URL:
-        if has_pushed:
-            return _merge_with_pushed([]), "ingest"
-        return [], "login_and_ingest"
+        return cached_data, "cache"
 
     normalized, err = _fetch_remote_tables(force=force)
     if normalized is not None:
         with _lock:
             _cache["data"] = normalized
             _cache["ts"] = now
-        return _merge_with_pushed(normalized), "fresh"
+        return normalized, "fresh"
 
     if cached_data is not None and cached_ts > 0:
-        log.warning("Using stale cache (last_err=%s)", err)
-        return _merge_with_pushed(cached_data), "stale"
-
-    if has_pushed:
-        log.warning("Using pushed ingest data (last_err=%s)", err)
-        return _merge_with_pushed([]), "ingest"
+        log.warning(f"Dùng cache cũ do lỗi API: {err}")
+        return cached_data, "stale"
 
     return None, f"error: {err}"
 
@@ -283,34 +198,19 @@ def _thongke_for_seq(seq, window_size=WINDOW_SIZE):
 def _history_for_seq(seq, window_size=WINDOW_SIZE):
     if not seq:
         return {
-            "total_hands": 0,
-            "evaluated_hands": 0,
-            "correct": 0,
-            "wrong": 0,
-            "accuracy": 0,
-            "banker_hits": 0,
-            "banker_total": 0,
-            "max_win_streak": 0,
-            "max_lose_streak": 0,
-            "recent_14": [],
-            "full_seq": [],
-            "next_prediction": None,
-            "hands": [],
+            "total_hands": 0, "evaluated_hands": 0, "correct": 0, "wrong": 0,
+            "accuracy": 0, "banker_hits": 0, "banker_total": 0,
+            "max_win_streak": 0, "max_lose_streak": 0, "recent_14": [],
+            "full_seq": [], "next_prediction": None, "hands": [],
         }
 
     pred = SmartBCRPredictor(window_size=window_size)
     pred.load_history(seq[:1])
 
     hands = []
-    correct_count = 0
-    wrong_count = 0
-    total_eval = 0
-    win_streak = 0
-    max_win_streak = 0
-    lose_streak = 0
-    max_lose_streak = 0
-    banker_pred_count = 0
-    banker_hit_count = 0
+    correct_count = wrong_count = total_eval = 0
+    win_streak = max_win_streak = lose_streak = max_lose_streak = 0
+    banker_pred_count = banker_hit_count = 0
 
     for i in range(1, len(seq)):
         out = pred.predict()
@@ -357,17 +257,12 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
     hands.reverse()
 
     return {
-        "total_hands": len(seq),
-        "evaluated_hands": total_eval,
-        "correct": correct_count,
-        "wrong": wrong_count,
+        "total_hands": len(seq), "evaluated_hands": total_eval,
+        "correct": correct_count, "wrong": wrong_count,
         "accuracy": _round((correct_count / total_eval * 100) if total_eval else 0, 1),
-        "banker_hits": banker_hit_count,
-        "banker_total": banker_pred_count,
-        "max_win_streak": max_win_streak,
-        "max_lose_streak": max_lose_streak,
-        "recent_14": seq[-14:],
-        "full_seq": seq,
+        "banker_hits": banker_hit_count, "banker_total": banker_pred_count,
+        "max_win_streak": max_win_streak, "max_lose_streak": max_lose_streak,
+        "recent_14": seq[-14:], "full_seq": seq,
         "next_prediction": {
             "du_doan": "BANKER" if next_pred["rec"] == "B" else "PLAYER",
             "code": next_pred["rec"],
@@ -381,59 +276,12 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
 
 def _json_response(data, status=200):
     return Response(
-        json.dumps(data, ensure_ascii=False),
-        status=status,
-        mimetype="application/json",
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "no-transform, no-cache",
-        },
+        json.dumps(data, ensure_ascii=False), status=status, mimetype="application/json",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-transform, no-cache"},
     )
 
 
-def _build_report_html(title, hist):
-    np = hist.get("next_prediction")
-    np_txt = f"{np['du_doan']} ({np['conf']}%)" if np else "Chưa có"
-    seq_badges = "".join(
-        f'<span style="display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;margin:2px;font-size:11px;font-weight:700;background:#1e1e28;border:1px solid #3a3a4a">{html_lib.escape(c)}</span>'
-        for c in hist.get("full_seq", [])
-    ) or "Chưa có lịch sử"
-    rows = []
-    for h in hist.get("hands", []):
-        chk = "✓ Đúng" if h["dung"] is True else ("✕ Sai" if h["dung"] is False else "Hòa")
-        rows.append(
-            f"<tr><td>Ván {h['van']}</td><td>{h['du_doan']} ({h['conf']}%)</td><td>{h['ket_qua']}</td><td>{chk}</td></tr>"
-        )
-    tbody = "".join(rows) or '<tr><td colspan="4">Chưa có ván đối chiếu</td></tr>'
-    now_str = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-    return f"""<!DOCTYPE html>
-<html lang="vi">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html_lib.escape(title)}</title>
-<style>
-body{{font-family:system-ui,sans-serif;background:#0e0e13;color:#f2f2f6;padding:20px;margin:0}}
-.box{{max-width:720px;margin:auto;background:#16161e;border:1px solid #2b2b38;border-radius:14px;padding:18px}}
-h1{{margin:0 0 6px;font-size:18px;color:#ebd094}}.meta{{color:#8d8d9c;font-size:12px;margin-bottom:14px}}
-.stats{{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}}
-.st{{background:#1e1e29;padding:10px;border-radius:10px}}.st small{{color:#8d8d9c;display:block;font-size:11px}}.st b{{font-size:15px;color:#ebd094}}
-table{{width:100%;border-collapse:collapse;font-size:13px}}th,td{{padding:8px;border-bottom:1px solid #272734;text-align:left}}th{{color:#8d8d9c}}
-</style>
-</head>
-<body><div class="box">
-<h1>{html_lib.escape(title)}</h1>
-<div class="meta">Cập nhật: {now_str} · Lịch sử: {hist['total_hands']} ván</div>
-<div class="stats">
-  <div class="st"><small>Dự đoán kế tiếp</small><b>{html_lib.escape(np_txt)}</b></div>
-  <div class="st"><small>Thống kê đúng/đối chiếu</small><b>{hist['correct']}/{hist['evaluated_hands']} ({hist['accuracy']}%)</b></div>
-  <div class="st"><small>Chuỗi thắng/thua max</small><b>{hist['max_win_streak']}W / {hist['max_lose_streak']}L</b></div>
-</div>
-<div style="margin-bottom:14px">{seq_badges}</div>
-<table><thead><tr><th>Ván</th><th>Dự đoán</th><th>Kết quả</th><th>Thống kê</th></tr></thead><tbody>{tbody}</tbody></table>
-</div></body></html>"""
-
-
+# Giao diện HTML nhúng trực tiếp
 HOME_HTML = r"""<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -445,138 +293,64 @@ HOME_HTML = r"""<!DOCTYPE html>
 <style>
 :root{
   color-scheme:dark;
-  --bg:#0b0b0e;
-  --panel:#131318;
-  --panel2:#1a1a21;
-  --panel3:#22222b;
-  --line:#292934;
-  --gold:#ebd094;
-  --gold-strong:#e6b85c;
-  --green:#34c77b;
-  --red:#ef5350;
-  --banker:#d9534f;
-  --banker-bg:rgba(217,83,79,.16);
-  --banker-bd:rgba(217,83,79,.42);
-  --player:#3b82f6;
-  --player-bg:rgba(59,130,246,.16);
-  --player-bd:rgba(59,130,246,.42);
-  --tie:#22c55e;
-  --tie-bg:rgba(34,197,94,.16);
-  --muted:#8d8d9c;
-  --text:#f2f2f6;
+  --bg:#0b0b0e; --panel:#131318; --panel2:#1a1a21; --panel3:#22222b;
+  --line:#292934; --gold:#ebd094; --gold-strong:#e6b85c;
+  --green:#34c77b; --red:#ef5350;
+  --banker:#d9534f; --banker-bg:rgba(217,83,79,.16); --banker-bd:rgba(217,83,79,.42);
+  --player:#3b82f6; --player-bg:rgba(59,130,246,.16); --player-bd:rgba(59,130,246,.42);
+  --tie:#22c55e; --tie-bg:rgba(34,197,94,.16);
+  --muted:#8d8d9c; --text:#f2f2f6;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-body{
-  margin:0;
-  min-height:100vh;
-  background:radial-gradient(ellipse at 50% -15%,#221f19 0%,#101015 35%,var(--bg) 72%);
-  font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
-  color:var(--text);
-  padding:16px 12px 42px;
-}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 50% -15%,#221f19 0%,#101015 35%,var(--bg) 72%);font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--text);padding:16px 12px 42px;}
 button,input,select{font:inherit}
 .wrap{width:min(760px,100%);margin:auto}
-
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
 .brand{display:flex;align-items:center;gap:11px}
-.mark{
-  width:44px;height:44px;border-radius:14px;display:grid;place-items:center;
-  background:linear-gradient(145deg,#f3d078,#b47b2e);color:#17120a;font-size:22px;font-weight:900;
-  box-shadow:0 8px 24px rgba(217,169,75,.25);
-}
+.mark{width:44px;height:44px;border-radius:14px;display:grid;place-items:center;background:linear-gradient(145deg,#f3d078,#b47b2e);color:#17120a;font-size:22px;font-weight:900;box-shadow:0 8px 24px rgba(217,169,75,.25);}
 .brand h1{font-size:clamp(17px,4vw,22px);margin:0;letter-spacing:.06em;font-weight:900;color:var(--text)}
 .brand p{margin:3px 0 0;color:var(--muted);font-size:12px}
-.status{
-  display:flex;align-items:center;gap:7px;
-  border:1px solid #285744;background:#10251f;color:#80e2b7;
-  padding:8px 12px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap;
-}
+.status{display:flex;align-items:center;gap:7px;border:1px solid #285744;background:#10251f;color:#80e2b7;padding:8px 12px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap;}
 .dot{width:7px;height:7px;background:var(--green);border-radius:50%;box-shadow:0 0 10px var(--green)}
-
-.hero{
-  border:1px solid #353129;border-radius:20px;padding:20px 18px;
-  background:linear-gradient(130deg,#1a1815,#121217);
-  box-shadow:0 16px 48px rgba(0,0,0,.45);position:relative;overflow:hidden;
-}
-.hero:after{
-  content:"";position:absolute;width:190px;height:190px;border-radius:50%;
-  right:-65px;top:-95px;background:rgba(235,208,148,.14);filter:blur(8px);
-}
+.hero{border:1px solid #353129;border-radius:20px;padding:20px 18px;background:linear-gradient(130deg,#1a1815,#121217);box-shadow:0 16px 48px rgba(0,0,0,.45);position:relative;overflow:hidden;}
+.hero:after{content:"";position:absolute;width:190px;height:190px;border-radius:50%;right:-65px;top:-95px;background:rgba(235,208,148,.14);filter:blur(8px);}
 .eyebrow{color:var(--gold);font-size:11px;font-weight:800;letter-spacing:.16em;text-transform:uppercase}
 .hero h2{font-size:clamp(21px,4.8vw,29px);margin:8px 0 6px;line-height:1.18}
 .hero p{color:var(--muted);margin:0;max-width:580px;line-height:1.55;font-size:13px}
-
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0 20px}
-.stat{
-  background:linear-gradient(145deg,var(--panel2),var(--panel));
-  border:1px solid var(--line);border-radius:16px;padding:13px 12px;min-width:0;
-}
+.stat{background:linear-gradient(145deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:13px 12px;min-width:0;}
 .stat small{display:block;color:var(--muted);font-size:10.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
 .stat strong{display:block;margin-top:6px;font-size:clamp(18px,4vw,23px);color:var(--gold);font-variant-numeric:tabular-nums}
-
 .section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:22px 2px 11px}
 .section-head h3{font-size:14px;margin:0;letter-spacing:.04em;font-weight:800;text-transform:uppercase}
 .section-head span{color:var(--muted);font-size:11px}
-
-.hand-tracker{
-  background:var(--panel);border:1px solid var(--line);
-  border-radius:20px;padding:14px;margin-bottom:20px;
-}
+.hand-tracker{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:14px;margin-bottom:20px;}
 .table-picker{display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap}
-.table-picker select{
-  flex:1;min-width:170px;background:var(--panel2);color:var(--text);
-  border:1px solid var(--line);border-radius:11px;padding:9px 11px;
-  font-size:13px;font-weight:700;outline:none;
-}
+.table-picker select{flex:1;min-width:170px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:11px;padding:9px 11px;font-size:13px;font-weight:700;outline:none;}
 .table-picker select:focus{border-color:var(--gold)}
-.mini-btn{
-  background:var(--panel2);border:1px solid var(--line);color:var(--gold);
-  border-radius:11px;padding:9px 12px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;
-}
+.mini-btn{background:var(--panel2);border:1px solid var(--line);color:var(--gold);border-radius:11px;padding:9px 12px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;}
 .mini-btn:active{transform:scale(.97)}
-
 .recent-strip{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:12px;margin-bottom:11px}
 .recent-row-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:9px}
 .recent-lbl{font-size:10.5px;font-weight:800;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
 .beads{display:flex;align-items:center;gap:4px;overflow-x:auto}
 .beads::-webkit-scrollbar{display:none}
-.bead{
-  width:20px;height:20px;border-radius:50%;flex:0 0 20px;
-  display:grid;place-items:center;font-size:9.5px;font-weight:800;border:1.5px solid transparent;
-}
+.bead{width:20px;height:20px;border-radius:50%;flex:0 0 20px;display:grid;place-items:center;font-size:9.5px;font-weight:800;border:1.5px solid transparent;}
 .bead.B{background:#2d1618;border-color:#7d3338;color:#f3a6a8}
 .bead.P{background:#152033;border-color:#2f538a;color:#9cc2ff}
 .bead.T{background:#14291d;border-color:#2e6f48;color:#8ee6b0}
 .bead.last{box-shadow:0 0 0 2px var(--gold)}
-.signal-line{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;
-  padding-top:8px;border-top:1px solid rgba(255,255,255,.05);
-}
+.signal-line{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.05);}
 .signal-txt{font-size:13px;font-weight:700;color:var(--text)}
 .signal-txt span{color:var(--gold)}
-
-.sub-tabs{
-  display:grid;grid-template-columns:1fr 1fr;gap:6px;
-  background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:12px;
-}
-.sub-tab{
-  border:1px solid transparent;background:transparent;color:var(--muted);
-  border-radius:10px;padding:9px;font-size:13px;font-weight:700;cursor:pointer;transition:.15s;
-}
+.sub-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:4px;margin-bottom:12px;}
+.sub-tab{border:1px solid transparent;background:transparent;color:var(--muted);border-radius:10px;padding:9px;font-size:13px;font-weight:700;cursor:pointer;transition:.15s;}
 .sub-tab.active{background:var(--panel3);border-color:#444454;color:var(--text)}
-
 .hist-box{background:var(--panel2);border:1px solid var(--line);border-radius:16px;padding:13px}
 .hist-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
 .hist-head h4{margin:0;font-size:15px;font-weight:800}
-.tbl-chip{
-  background:var(--panel3);border:1px solid var(--line);
-  padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:800;color:var(--text);
-}
-
-.acc-card{
-  display:flex;align-items:center;gap:14px;
-  background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:9px;
-}
+.tbl-chip{background:var(--panel3);border:1px solid var(--line);padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:800;color:var(--text);}
+.acc-card{display:flex;align-items:center;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:9px;}
 .ring-wrap{position:relative;width:50px;height:50px;flex:0 0 50px}
 .ring-wrap svg{width:50px;height:50px;transform:rotate(-90deg)}
 .ring-bg{fill:none;stroke:#2c2c37;stroke-width:5.5}
@@ -584,32 +358,20 @@ button,input,select{font:inherit}
 .ring-pct{position:absolute;inset:0;display:grid;place-items:center;font-size:10.5px;font-weight:800;color:var(--gold)}
 .acc-info small{display:block;font-size:10.5px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:3px}
 .acc-info strong{font-size:22px;font-weight:900;color:var(--gold)}
-
 .metric-2{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:12px}
 .m-box{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:11px 13px}
 .m-box small{display:block;font-size:10px;font-weight:700;color:var(--muted);text-transform:uppercase;margin-bottom:4px}
 .m-box strong{font-size:16.5px;font-weight:800;color:var(--text)}
-
-.t-head{
-  display:grid;grid-template-columns:1fr 1.15fr 1.15fr .7fr;
-  padding:7px 4px;border-bottom:1px solid var(--line);
-  font-size:10.5px;font-weight:800;color:var(--muted);text-transform:uppercase;
-}
+.t-head{display:grid;grid-template-columns:1fr 1.15fr 1.15fr .7fr;padding:7px 4px;border-bottom:1px solid var(--line);font-size:10.5px;font-weight:800;color:var(--muted);text-transform:uppercase;}
 .t-head div:nth-child(2),.t-head div:nth-child(3){text-align:center}
 .t-head div:last-child{text-align:right}
 .t-list{max-height:360px;overflow-y:auto}
-.t-row{
-  display:grid;grid-template-columns:1fr 1.15fr 1.15fr .7fr;
-  align-items:center;padding:10px 4px;border-bottom:1px solid rgba(255,255,255,.04);
-}
+.t-row{display:grid;grid-template-columns:1fr 1.15fr 1.15fr .7fr;align-items:center;padding:10px 4px;border-bottom:1px solid rgba(255,255,255,.04);}
 .t-row:last-child{border-bottom:none}
 .van-t{font-size:13px;font-weight:800}
 .van-s{font-size:10.5px;color:var(--muted);margin-top:2px}
 .p-cell{display:flex;justify-content:center}
-.side-pill{
-  display:inline-flex;align-items:center;gap:5px;
-  padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:700;min-width:84px;justify-content:center;
-}
+.side-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 11px;border-radius:999px;font-size:11.5px;font-weight:700;min-width:84px;justify-content:center;}
 .side-pill.B{background:var(--banker-bg);border:1px solid var(--banker-bd);color:#f3a3a0}
 .side-pill.P{background:var(--player-bg);border:1px solid var(--player-bd);color:#93c5fd}
 .side-pill.T{background:var(--tie-bg);border:1px solid rgba(34,197,94,.4);color:#86efac}
@@ -622,7 +384,6 @@ button,input,select{font:inherit}
 .chk.win{background:var(--green)}
 .chk.lose{background:var(--red)}
 .chk.tie{background:#4b5563;font-size:10px}
-
 .road-wrap{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:10px;overflow-x:auto}
 .road-grid{display:grid;grid-template-rows:repeat(6,28px);grid-auto-flow:column;grid-auto-columns:28px;gap:4px;min-width:max-content}
 .r-cell{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:900;border:1.5px solid transparent}
@@ -630,44 +391,25 @@ button,input,select{font:inherit}
 .r-cell.P{background:#16253d;border-color:#3867ad;color:#9ec5ff}
 .r-cell.T{background:#163021;border-color:#328253;color:#8ef0b5}
 .r-cell.empty{background:#181820;border-color:#24242e}
-
 .actions{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
 @media(max-width:600px){.actions{grid-template-columns:1fr}}
-.action{
-  display:grid;grid-template-columns:38px 1fr;column-gap:11px;align-items:center;
-  padding:14px;text-align:left;border:1px solid var(--line);border-radius:16px;
-  background:var(--panel);color:var(--text);cursor:pointer;transition:.18s;
-}
+.action{display:grid;grid-template-columns:38px 1fr;column-gap:11px;align-items:center;padding:14px;text-align:left;border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--text);cursor:pointer;transition:.18s;}
 .action:hover{border-color:var(--gold);background:var(--panel2)}
 .action .ico{grid-row:span 2;font-size:23px;text-align:center}
 .action b{display:block;font-size:14px;margin-bottom:3px}
 .action small{color:var(--muted);font-size:11.5px}
-
 .lookup{display:flex;gap:8px;flex-wrap:wrap}
-.lookup input{
-  flex:1 1 100%;background:var(--panel);border:1px solid var(--line);
-  border-radius:12px;padding:12px 14px;color:var(--text);outline:none;font-size:13.5px;
-}
+.lookup input{flex:1 1 100%;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--text);outline:none;font-size:13.5px;}
 .lookup input:focus{border-color:var(--gold)}
-.primary{
-  flex:1;min-height:43px;border:0;border-radius:12px;padding:0 16px;
-  background:linear-gradient(120deg,var(--gold),var(--gold-strong));
-  color:#17120a;font-weight:900;font-size:13.5px;cursor:pointer;
-}
-
+.primary{flex:1;min-height:43px;border:0;border-radius:12px;padding:0 16px;background:linear-gradient(120deg,var(--gold),var(--gold-strong));color:#17120a;font-weight:900;font-size:13.5px;cursor:pointer;}
 .result{display:none;margin-top:14px;border:1px solid var(--line);border-radius:17px;background:var(--panel);padding:15px}
 .result.show{display:block}
 .result-head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px}
 .result-head b{color:var(--gold);font-size:14px}
-.result pre{
-  margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;
-  background:#0d0d11;border:1px solid var(--line);border-radius:11px;padding:11px;
-  color:#cbd5e1;font:11.5px/1.55 ui-monospace,monospace;
-}
+.result pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;background:#0d0d11;border:1px solid var(--line);border-radius:11px;padding:11px;color:#cbd5e1;font:11.5px/1.55 ui-monospace,monospace;}
 .pills{display:flex;gap:7px;flex-wrap:wrap;margin-bottom:9px}
 .pill{border:1px solid var(--line);padding:5px 9px;border-radius:8px;background:var(--panel2);color:var(--muted);font-size:10.5px;font-weight:700}
 .close{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:8px;padding:5px 9px;cursor:pointer;font-size:12px}
-
 .note{margin-top:24px;text-align:center;color:#748197;font-size:11px;line-height:1.6}
 .hidden{display:none!important}
 </style>
@@ -790,7 +532,7 @@ button,input,select{font:inherit}
 
   <div class="section-head"><h3>🔎 TRA CỨU BÀN</h3><span>Nhập mã bàn để xem riêng</span></div>
   <div class="lookup">
-    <input id="tableId" placeholder="Nhập mã bàn, ví dụ: Baccarat C06" autocomplete="off">
+    <input id="tableId" placeholder="Nhập mã bàn, ví dụ: 11" autocomplete="off">
     <button class="primary" onclick="lookup('dudoan')">Dự đoán</button>
     <button class="primary" onclick="lookup('thongke')">Thống kê</button>
   </div>
@@ -1077,100 +819,11 @@ setInterval(() => refreshAll(false), 15000);
 """
 
 
+# ---------------- ROUTES ----------------
+
 @app.route("/", methods=["GET"])
 def index():
     return Response(HOME_HTML, mimetype="text/html; charset=utf-8")
-
-
-@app.route("/api/session/login", methods=["GET", "POST"])
-def api_session_login():
-    # API mới không cần login, trả thông báo để UI không bị lỗi
-    return _json_response({
-        "success": False,
-        "error": "API mới không cần login. Dữ liệu được lấy trực tiếp từ /tables.",
-        "source": "no_login_required"
-    })
-
-
-@app.route("/api/ingest", methods=["POST"])
-def api_ingest():
-    if INGEST_TOKEN:
-        provided = (
-            request.headers.get("X-Ingest-Token")
-            or request.headers.get("Authorization", "").replace("Bearer ", "", 1)
-            or ""
-        ).strip()
-        if provided != INGEST_TOKEN:
-            return jsonify({"success": False, "error": "Unauthorized ingest token"}), 401
-
-    body = request.get_json(silent=True)
-    if body is None:
-        return jsonify({"success": False, "error": "Invalid JSON body"}), 400
-
-    items = _extract_table_list(body)
-    if not items and isinstance(body, dict):
-        items = [body]
-
-    saved = 0
-    saved_tables = []
-    with _lock:
-        for item in items:
-            norm = _normalize_table_item(item)
-            if norm:
-                _pushed_tables[norm["table"].upper()] = norm
-                saved += 1
-                saved_tables.append(norm["table"])
-
-    if saved == 0:
-        return jsonify({"success": False, "error": "Không có dữ liệu bàn hợp lệ để cập nhật"}), 400
-
-    return jsonify({
-        "success": True,
-        "saved": saved,
-        "tables": saved_tables,
-        "total_pushed": len(_pushed_tables),
-    })
-
-
-@app.route("/report.html", methods=["GET", "POST"])
-def report_html():
-    download = request.args.get("download") in ("1", "true", "yes")
-    raw_seq = request.args.get("result", "")
-    if request.method == "POST":
-        body = request.get_json(silent=True) or {}
-        raw_seq = body.get("result") or request.form.get("result", raw_seq)
-
-    if str(raw_seq).strip():
-        seq = _seq(raw_seq)
-        hist = _history_for_seq(seq)
-        page = _build_report_html(f"Báo cáo HTML ({len(seq)} ván)", hist)
-        resp = Response(page, mimetype="text/html; charset=utf-8")
-        if download:
-            resp.headers["Content-Disposition"] = 'attachment; filename="bcr-report.html"'
-        return resp
-
-    tables, src = _fetch_tables()
-    if tables is None:
-        return Response(f"Lỗi kết nối upstream: {src}", status=502, mimetype="text/plain; charset=utf-8")
-
-    table_q = (request.args.get("table") or "").strip()
-    if table_q:
-        match = next((t for t in tables if str(t.get("table", "")).upper() == table_q.upper()), None)
-        if not match:
-            return Response(f"Không thấy bàn {table_q}", status=404, mimetype="text/plain; charset=utf-8")
-    else:
-        if not tables:
-            return Response("Không có dữ liệu bàn", status=404, mimetype="text/plain; charset=utf-8")
-        match = tables[0]
-
-    seq = _seq(match.get("result", ""))
-    hist = _history_for_seq(seq)
-    tname = match.get("table")
-    page = _build_report_html(f"Báo cáo HTML - Bàn {tname}", hist)
-    resp = Response(page, mimetype="text/html; charset=utf-8")
-    if download:
-        resp.headers["Content-Disposition"] = f'attachment; filename="bcr-ban-{tname}.html"'
-    return resp
 
 
 @app.route("/health", methods=["GET"])
@@ -1181,52 +834,45 @@ def health():
     with _lock:
         cached_cnt = len(_cache["data"]) if _cache["data"] else 0
         cache_age = int(time.time() - _cache["ts"]) if _cache["ts"] else None
-        pushed_cnt = len(_pushed_tables)
-
     return jsonify({
-        "status": "ok",
-        "uptime": int(time.time() - _START_TIME),
-        "cached_tables": cached_cnt,
-        "pushed_tables": pushed_cnt,
-        "cache_age": cache_age,
-        "tables_url_configured": bool(TABLES_URL),
-        "login_configured": False,
-        "has_game_url": False,
-        "session_updated_at": None,
-        "last_login_error": "Không cần thiết (API mới)",
+        "status": "ok", "uptime": int(time.time() - _START_TIME),
+        "cached_tables": cached_cnt, "cache_age": cache_age,
     })
 
 
-@app.route("/warmup", methods=["GET"])
-def warmup():
-    return jsonify({"status": "awake", "ts": int(time.time())})
-
-
-@app.route("/tables", methods=["GET"])
-def list_tables():
+@app.route("/api/dudoan", methods=["GET"])
+def api_dudoan():
     force = request.args.get("force") in ("1", "true", "yes")
     tables, src = _fetch_tables(force=force)
     if tables is None:
-        msg = "Không kết nối được upstream" if "error:" in str(src) else src
-        return jsonify({"success": False, "error": msg}), 502
+        return jsonify({"success": False, "error": src}), 502
 
-    return jsonify({
-        "success": True,
-        "source": src,
-        "count": len(tables),
-        "data": [
-            {
-                "table": t.get("table"),
-                "status": t.get("status", "active"),
-                "shoeId": t.get("shoeId", ""),
-                "round": t.get("round", ""),
-                "length": len(_seq(t.get("result", ""))),
-                "result": t.get("result", ""),
-                "last_result": str(t.get("result", ""))[-5:],
-            }
-            for t in tables
-        ],
-    })
+    table_q = (request.args.get("table") or "").strip()
+    if table_q:
+        tables = [t for t in tables if str(t.get("table", "")).upper() == table_q.upper()]
+        if not tables:
+            return jsonify({"success": False, "error": f"Không thấy bàn {table_q}"}), 404
+
+    out = []
+    for t in tables:
+        seq = _seq(t.get("result", ""))
+        p = _predict_for_seq(seq)
+        if not p:
+            du_doan = conf = prob_b = prob_p = None
+        else:
+            du_doan = "BANKER" if p["rec"] == "B" else "PLAYER"
+            conf = _round(p["conf"] * 100)
+            prob_b = _round(p["probB"] * 100)
+            prob_p = _round(p["probP"] * 100)
+
+        out.append({
+            "table": t.get("table"), "result": t.get("result", ""),
+            "shoeId": t.get("shoeId", ""), "round": t.get("round", ""),
+            "history_length": len(seq), "du_doan": du_doan,
+            "confidence": conf, "probB": prob_b, "probP": prob_p,
+        })
+
+    return _json_response({"success": True, "source": src, "count": len(out), "data": out})
 
 
 @app.route("/api/history", methods=["GET", "POST"])
@@ -1260,52 +906,6 @@ def api_history():
     return _json_response({"success": True, "source": src, "table": match.get("table"), **hist})
 
 
-@app.route("/api/dudoan", methods=["GET"])
-def api_dudoan():
-    force = request.args.get("force") in ("1", "true", "yes")
-    tables, src = _fetch_tables(force=force)
-    if tables is None:
-        return jsonify({"success": False, "error": src}), 502
-
-    table_q = (request.args.get("table") or "").strip()
-    if table_q:
-        tables = [t for t in tables if str(t.get("table", "")).upper() == table_q.upper()]
-        if not tables:
-            return jsonify({"success": False, "error": f"Không thấy bàn {table_q}"}), 404
-
-    limit_q = request.args.get("limit")
-    if limit_q is not None:
-        lim = _safe_int(limit_q, None)
-        if lim is not None:
-            tables = tables[: max(1, lim)]
-
-    out = []
-    for t in tables:
-        seq = _seq(t.get("result", ""))
-        p = _predict_for_seq(seq)
-        if not p:
-            du_doan = conf = prob_b = prob_p = None
-        else:
-            du_doan = "BANKER" if p["rec"] == "B" else "PLAYER"
-            conf = _round(p["conf"] * 100)
-            prob_b = _round(p["probB"] * 100)
-            prob_p = _round(p["probP"] * 100)
-
-        out.append({
-            "table": t.get("table"),
-            "result": t.get("result", ""),
-            "shoeId": t.get("shoeId", ""),
-            "round": t.get("round", ""),
-            "history_length": len(seq),
-            "du_doan": du_doan,
-            "confidence": conf,
-            "probB": prob_b,
-            "probP": prob_p,
-        })
-
-    return _json_response({"success": True, "source": src, "count": len(out), "data": out})
-
-
 @app.route("/api/thongke", methods=["GET"])
 def api_thongke():
     tables, src = _fetch_tables()
@@ -1318,14 +918,6 @@ def api_thongke():
         if not tables:
             return jsonify({"success": False, "error": f"Không thấy bàn {table_q}"}), 404
 
-    limit_q = request.args.get("limit")
-    if limit_q is not None:
-        lim = _safe_int(limit_q, None)
-        if lim is not None:
-            tables = tables[: max(1, lim)]
-
-    sort_by = (request.args.get("sort") or "acc").lower()
-
     stats = []
     for t in tables:
         seq = _seq(t.get("result", ""))
@@ -1336,130 +928,44 @@ def api_thongke():
         acc = (correct / total * 100.0) if total > 0 else 0.0
 
         stats.append({
-            "bàn": t.get("table"),
-            "lịch_sử": len(seq),
-            "đúng": f"{correct} ✅",
-            "sai": f"{wrong} ❌",
-            "tổng": total,
-            "_acc_num": round(acc, 4),
-            "tỉ_lệ": f"{_round(acc)}%",
-            "chuỗi_sai": max_streak,
+            "bàn": t.get("table"), "lịch_sử": len(seq),
+            "đúng": f"{correct} ✅", "sai": f"{wrong} ❌",
+            "tổng": total, "_acc_num": round(acc, 4),
+            "tỉ_lệ": f"{_round(acc)}%", "chuỗi_sai": max_streak,
         })
 
-    if sort_by == "total":
-        stats.sort(key=lambda x: x["tổng"], reverse=True)
-    else:
-        stats.sort(key=lambda x: x["_acc_num"], reverse=True)
-
-    for s in stats:
-        s.pop("_acc_num", None)
+    stats.sort(key=lambda x: x["_acc_num"], reverse=True)
+    for s in stats: s.pop("_acc_num", None)
 
     return _json_response({"success": True, "source": src, "count": len(stats), "data": stats})
 
 
-@app.route("/predict", methods=["GET", "POST"])
-def predict():
-    window_size = WINDOW_SIZE
-    table_name = None
-
-    if request.method == "POST":
-        body = request.get_json(silent=True) or {}
-        seq = _seq(body.get("result", ""))
-        window_size = max(1, _safe_int(body.get("window_size"), WINDOW_SIZE))
-        if not seq:
-            return jsonify({"success": False, "error": "Thiếu hoặc sai 'result'"}), 400
-        source = "body"
-    else:
-        table_q = (request.args.get("table") or "").strip()
-        window_size = max(1, _safe_int(request.args.get("window_size"), WINDOW_SIZE))
-        tables, src = _fetch_tables()
-        if tables is None:
-            return jsonify({"success": False, "error": src}), 502
-        source = src
-
-        if table_q:
-            match = next((t for t in tables if str(t.get("table", "")).upper() == table_q.upper()), None)
-            if not match:
-                return jsonify({"success": False, "error": f"Không thấy bàn {table_q}"}), 404
-            seq = _seq(match.get("result", ""))
-            table_name = match.get("table")
-        else:
-            best, best_res = None, None
-            for t in tables:
-                t_seq = _seq(t.get("result", ""))
-                res = backtest(t_seq, window_size=window_size, warmup=1)
-                if res and (best_res is None or res.get("accuracy", 0) > best_res.get("accuracy", 0)):
-                    best, best_res = t, res
-            if not best:
-                return jsonify({"success": False, "error": "Không có bàn có lịch sử"}), 404
-            seq = _seq(best.get("result", ""))
-            table_name = best.get("table")
-
-    if len(seq) < 1:
-        return jsonify({"success": False, "error": "Chuỗi rỗng"}), 400
-
-    out = _predict_for_seq(seq, window_size=window_size)
-    return _json_response({
-        "success": True,
-        "table": table_name,
-        "source": source,
-        "history_length": len(seq),
-        "last_5": seq[-5:],
-        "prediction": out["rec"],
-        "probB": _round(out["probB"] * 100),
-        "probP": _round(out["probP"] * 100),
-        "confidence": _round(out["conf"] * 100),
-        "weights": {k: _round(v, 4) for k, v in out["weights"].items()},
-        "sub_scores": out["scores"],
-    })
-
-
-@app.route("/backtest", methods=["GET", "POST"])
-def backtest_route():
-    if request.method == "POST":
-        body = request.get_json(silent=True) or {}
-        seq = _seq(body.get("result", ""))
-        res = backtest(
-            seq,
-            window_size=max(1, _safe_int(body.get("window_size"), WINDOW_SIZE)),
-            warmup=max(1, _safe_int(body.get("warmup"), 1)),
-        )
-        if not res:
-            return jsonify({"success": False, "error": "Không đủ dữ liệu"}), 400
-        return _json_response({"success": True, **res})
-
+@app.route("/tables", methods=["GET"])
+def list_tables():
     tables, src = _fetch_tables()
     if tables is None:
         return jsonify({"success": False, "error": src}), 502
 
-    table_q = (request.args.get("table") or "").strip()
-    top_q = request.args.get("top")
+    return jsonify({
+        "success": True, "source": src, "count": len(tables),
+        "data": [{
+            "table": t.get("table"), "status": t.get("status", "active"),
+            "shoeId": t.get("shoeId", ""), "round": t.get("round", ""),
+            "length": len(_seq(t.get("result", ""))), "result": t.get("result", ""),
+        } for t in tables],
+    })
 
-    if table_q:
-        match = next((t for t in tables if str(t.get("table", "")).upper() == table_q.upper()), None)
-        if not match:
-            return jsonify({"success": False, "error": f"Không thấy bàn {table_q}"}), 404
-        res = backtest(_seq(match.get("result", "")), warmup=1)
-        if not res:
-            return jsonify({"success": False, "error": "Bàn chưa có lịch sử"}), 400
-        return _json_response({"success": True, "source": src, "table": match.get("table"), **res})
 
-    results = []
-    for t in tables:
-        res = backtest(_seq(t.get("result", "")), warmup=1)
-        if res:
-            results.append({"table": t.get("table"), **res})
-    results.sort(key=lambda x: x.get("accuracy", 0), reverse=True)
-
-    if top_q is not None:
-        top_n = _safe_int(top_q, None)
-        if top_n is not None:
-            results = results[: max(1, top_n)]
-
-    return _json_response({"success": True, "source": src, "count": len(results), "results": results})
+@app.route("/api/session/login", methods=["GET", "POST"])
+def api_session_login():
+    # Giả lập route login trả về thành công để giao diện không báo lỗi
+    return _json_response({
+        "success": True,
+        "message": "Không cần login cho API mới.",
+    })
 
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    log.info("Starting BCR API on port %d (tables_url=%s)", port, TABLES_URL)
+    log.info(f"Starting BCR API on port {port}")
     app.run(host="0.0.0.0", port=port, debug=False)
