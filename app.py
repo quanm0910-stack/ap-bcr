@@ -168,6 +168,23 @@ def _round(x, n=2):
         return x
 
 
+# ===== NEW: chuẩn hoá tín hiệu lót Hòa cho JSON =====
+def _lot_payload(tie_warning):
+    """Chuẩn hoá tie_warning thành payload JSON gọn cho client.
+    Trả về None nếu không có tín hiệu."""
+    if not tie_warning:
+        return None
+    conf = int(tie_warning.get("confidence", 0))
+    return {
+        "code": tie_warning.get("code"),
+        "confidence": conf,
+        "reason": tie_warning.get("reason", ""),
+        "signals": tie_warning.get("signals", []),
+        "goi_y": f"Lót Hòa {conf}%",
+    }
+# ===== END NEW =====
+
+
 def _predict_for_seq(seq, window_size=WINDOW_SIZE):
     if not seq:
         return None
@@ -209,6 +226,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
             "accuracy": 0, "banker_hits": 0, "banker_total": 0,
             "max_win_streak": 0, "max_lose_streak": 0, "recent_14": [],
             "full_seq": [], "next_prediction": None, "hands": [],
+            "lot": None,  # NEW
         }
 
     pred = SmartBCRPredictor(window_size=window_size)
@@ -257,6 +275,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
             "conf": _round(out["conf"] * 100),
             "probB": _round(out["probB"] * 100),
             "probP": _round(out["probP"] * 100),
+            "lot": _lot_payload(out.get("tie")),  # NEW
         })
         pred.add_result(actual)
 
@@ -271,6 +290,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
             "conf": _round(next_pred["conf"] * 100),
             "probB": _round(next_pred["probB"] * 100),
             "probP": _round(next_pred["probP"] * 100),
+            "lot": _lot_payload(next_pred.get("tie")),  # NEW
         }
 
     return {
@@ -282,6 +302,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
         "recent_14": seq[-14:], "full_seq": seq,
         "next_prediction": next_pred_obj,
         "hands": hands,
+        "lot": _lot_payload(next_pred.get("tie")) if next_pred else None,  # NEW
     }
 
 
@@ -696,6 +717,17 @@ button,input,select{font:inherit;color:inherit}
 .next-chip.B{background:var(--red)}
 .next-chip.P{background:var(--blue)}
 
+/* NEW: badge lót Hòa */
+.tie-chip{
+  padding:2px 7px;
+  border:1.5px solid #0d0d0d;
+  font-weight:900;
+  font-size:10.5px;
+  background:#ffde59;
+  color:#0d0d0d;
+  box-shadow:1px 1px 0 #0d0d0d;
+}
+
 /* CARD FOOTER BUTTONS */
 .card-footer-btns{
   display:grid;
@@ -725,7 +757,7 @@ button,input,select{font:inherit;color:inherit}
 }
 .btn-pip-card:hover{background:#fde047}
 
-/* FLOATING IN-APP PIP WIDGET (KHỚP ẢNH MẪU NEO-BRUTALISM) */
+/* FLOATING IN-APP PIP WIDGET */
 .pip-float{
   position:fixed;
   left:16px;
@@ -989,7 +1021,7 @@ button,input,select{font:inherit;color:inherit}
   </main>
 </div>
 
-<!-- FLOATING IN-APP PIP WIDGET (MẪU NEO-BRUTALISM) -->
+<!-- FLOATING IN-APP PIP WIDGET -->
 <div class="pip-float" id="pipFloatWidget">
   <div class="pip-top-bar" id="pipDragHandle">
     <span class="pip-tbl-name" id="pipTblTitle">C09</span>
@@ -1008,7 +1040,7 @@ button,input,select{font:inherit;color:inherit}
   </div>
 </div>
 
-<!-- Hidden Canvas + Video để hỗ trợ System PiP đa nền tảng -->
+<!-- Hidden Canvas + Video -->
 <canvas id="pipCanvas" width="480" height="290" style="display:none"></canvas>
 <video id="pipVideo" muted playsinline style="display:none"></video>
 
@@ -1171,7 +1203,6 @@ function setFilter(f, btn) {
 
 function renderGrid() {
   const q = ($('searchInput').value || '').trim().toUpperCase();
-  // Chỉ giữ bàn có lịch sử (seq.length > 0), bàn bảo trì/trống đã bị loại
   const filtered = allTablesData.filter(item => {
     if (!item.seq || item.seq.length === 0) return false;
     if (!matchFilter(item.table)) return false;
@@ -1208,6 +1239,11 @@ function renderGrid() {
     const nextBadge = np
       ? `<span class="next-chip ${np.code}">Tay tới: ${np.code === 'B' ? 'BANKER' : 'PLAYER'} ${np.conf}%</span>`
       : `<span style="font-size:10.5px">Chờ tín hiệu</span>`;
+
+    // NEW: badge lót Hòa
+    const lotBadge = t.lot
+      ? `<span class="tie-chip" title="${t.lot.reason}">🟡 Lót Hòa ${t.lot.confidence}%</span>`
+      : '';
 
     return `
       <article class="t-card">
@@ -1260,7 +1296,10 @@ function renderGrid() {
             </div>
             <div class="card-subfoot">
               <span>${totalSignals} tín hiệu đã đối soát</span>
-              ${nextBadge}
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                ${lotBadge}
+                ${nextBadge}
+              </div>
             </div>
           </div>
         </div>
@@ -1274,7 +1313,7 @@ function renderGrid() {
   }).join('');
 }
 
-/* ==================== PIP LOGIC (NEO-BRUTALISM STYLE) ==================== */
+/* ==================== PIP LOGIC ==================== */
 function getPiPTableObj() {
   if (!allTablesData.length) return null;
   let found = allTablesData.find(x => String(x.table).toUpperCase() === String(pipTableId).toUpperCase());
@@ -1310,7 +1349,6 @@ function syncPiPUI() {
     box.textContent = 'Đang phân tích...';
   }
 
-  // Cập nhật Document PiP nếu đang mở
   if (docPipWin && !docPipWin.closed) {
     const dTbl = docPipWin.document.getElementById('dPipTbl');
     const dRnd = docPipWin.document.getElementById('dPipRnd');
@@ -1348,27 +1386,22 @@ function switchPiPTable(val) {
   syncPiPUI();
 }
 
-/* Vẽ khung hình Neo-Brutalism giống hệt ảnh mẫu lên Canvas để phát Video PiP hệ thống */
 function drawPiPCanvasFrame() {
   const canvas = $('pipCanvas');
   const ctx = canvas.getContext('2d');
   const t = getPiPTableObj();
   const W = canvas.width, H = canvas.height;
 
-  // Nền trắng
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
 
-  // Thanh header màu vàng #ffde59
   ctx.fillStyle = '#ffde59';
   ctx.fillRect(0, 0, W, 68);
 
-  // Viền đen ngoài cùng
   ctx.strokeStyle = '#0d0d0d';
   ctx.lineWidth = 8;
   ctx.strokeRect(4, 4, W - 8, H - 8);
 
-  // Đường kẻ ngang dưới header
   ctx.beginPath();
   ctx.moveTo(0, 68);
   ctx.lineTo(W, 68);
@@ -1379,14 +1412,12 @@ function drawPiPCanvasFrame() {
   const nextRound = t ? (Number(t.round || t.totalHands || 0) + 1) : 1;
   const np = t ? t.next_prediction : null;
 
-  // Mã bàn bên trái header
   ctx.fillStyle = '#0d0d0d';
   ctx.font = '900 28px sans-serif';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   ctx.fillText(tblUpper, 22, 36);
 
-  // Badge "Trực tiếp" xanh lá bên phải header
   ctx.fillStyle = '#22c55e';
   ctx.fillRect(W - 146, 15, 126, 38);
   ctx.lineWidth = 4;
@@ -1397,13 +1428,11 @@ function drawPiPCanvasFrame() {
   ctx.textAlign = 'center';
   ctx.fillText('Trực tiếp', W - 83, 35);
 
-  // Dòng "Phiên XX"
   ctx.fillStyle = '#0d0d0d';
   ctx.font = '900 26px sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(`Phiên ${nextRound}`, W / 2, 114);
 
-  // Hộp kết quả Player / Banker
   const boxX = 48, boxY = 148, boxW = W - 96, boxH = 104;
   let label = 'Player';
   let bg = '#ff4d79';
@@ -1428,12 +1457,10 @@ function drawPiPCanvasFrame() {
   ctx.fillText(label, W / 2, boxY + boxH / 2 + 2);
 }
 
-/* Kích hoạt System PiP nổi ra ngoài màn hình chính (Chrome/Android/Desktop) */
 async function launchNativeSystemPiP() {
   const t = getPiPTableObj();
   if (!t) return;
 
-  // Ưu tiên Document Picture-in-Picture (Chrome 116+)
   if ('documentPictureInPicture' in window) {
     try {
       docPipWin = await window.documentPictureInPicture.requestWindow({
@@ -1467,7 +1494,6 @@ async function launchNativeSystemPiP() {
     } catch (_) {}
   }
 
-  // Fallback sang Video Picture-in-Picture (hỗ trợ hầu hết trình duyệt mobile)
   try {
     drawPiPCanvasFrame();
     if (!pipCanvasInterval) {
@@ -1490,7 +1516,6 @@ async function launchNativeSystemPiP() {
   }
 }
 
-/* Kéo thả cửa sổ PiP trong trang (hỗ trợ cả chuột & cảm ứng điện thoại) */
 (function initDraggablePiP() {
   const widget = $('pipFloatWidget');
   const handle = $('pipDragHandle');
@@ -1560,7 +1585,6 @@ async function loadAllTables(force = false) {
         const key = String(item.table).toUpperCase();
         const st = statsMap[key] || {};
         const seq = String(item.result || '').toUpperCase().split('').filter(c => 'BPT'.includes(c));
-        // Lọc bỏ bàn không có lịch sử / bảo trì
         if (!seq.length) return null;
 
         const handsAll = st.hands || [];
@@ -1593,6 +1617,8 @@ async function loadAllTables(force = false) {
             code: item.du_doan === 'BANKER' ? 'B' : 'P',
             conf: item.confidence
           } : null),
+          // NEW: lót Hòa từ API (ưu tiên thongke, fallback dudoan)
+          lot: st.lot || item.lot || null,
           hands: handsAll
         };
       })
@@ -1634,6 +1660,11 @@ async function openTableDetail(tableId) {
 
     const np = res.next_prediction;
     const nextStr = np ? `${np.du_doan} (${np.conf}%)` : 'Chưa đủ dữ liệu';
+    const lotNext = res.lot;
+    const lotStr = lotNext
+      ? `🟡 ${lotNext.confidence}% — ${lotNext.code}`
+      : 'Không có';
+
     const rowsHtml = (res.hands || []).map(h => {
       const statusBadge = h.dung === true
         ? `<span style="background:#dcfce7;border:1.5px solid #0d0d0d;padding:2px 7px;font-weight:900;color:#15803d">✓ ĐÚNG</span>`
@@ -1641,27 +1672,33 @@ async function openTableDetail(tableId) {
           ? `<span style="background:#fee2e2;border:1.5px solid #0d0d0d;padding:2px 7px;font-weight:900;color:#b91c1c">✕ SAI</span>`
           : `<span style="background:#fef9c3;border:1.5px solid #0d0d0d;padding:2px 7px;font-weight:900">HÒA</span>`);
 
+      const lotCell = h.lot
+        ? `<span class="tie-chip">🟡 ${h.lot.confidence}%</span>`
+        : `<span style="color:#9ca3af">—</span>`;
+
       return `
         <tr>
           <td>#${h.van}</td>
           <td><span class="tag-side ${h.du_doan_code}">${h.du_doan}</span> <small>(${h.conf}%)</small></td>
           <td><span class="tag-side ${h.ket_qua_code}">${h.ket_qua === 'TIE' ? 'HÒA' : h.ket_qua}</span></td>
           <td>${statusBadge}</td>
+          <td>${lotCell}</td>
         </tr>
       `;
     }).join('');
 
     $('modalTableBody').innerHTML = `
-      <div class="modal-summary">
+      <div class="modal-summary" style="grid-template-columns:repeat(4,1fr)">
         <div class="ms-item"><small>DỰ ĐOÁN TAY TỚI</small><strong>${nextStr}</strong></div>
+        <div class="ms-item" style="background:#fef9c3"><small>🟡 LÓT HÒA</small><strong>${lotStr}</strong></div>
         <div class="ms-item"><small>TỶ LỆ ĐÚNG</small><strong>${res.accuracy}% (${res.correct}/${res.evaluated_hands})</strong></div>
         <div class="ms-item"><small>CHUỖI THẮNG MAX</small><strong>${res.max_win_streak} ván</strong></div>
       </div>
       <table class="hist-table">
         <thead>
-          <tr><th>Ván</th><th>Dự đoán AI</th><th>Kết quả</th><th>Đối soát</th></tr>
+          <tr><th>Ván</th><th>Dự đoán AI</th><th>Kết quả</th><th>Đối soát</th><th>Lót Hòa</th></tr>
         </thead>
-        <tbody>${rowsHtml || '<tr><td colspan="4" style="text-align:center">Chưa có dữ liệu ván</td></tr>'}</tbody>
+        <tbody>${rowsHtml || '<tr><td colspan="5" style="text-align:center">Chưa có dữ liệu ván</td></tr>'}</tbody>
       </table>
     `;
   } catch (e) {
@@ -1728,7 +1765,6 @@ def api_dudoan():
     if tables is None:
         return jsonify({"success": False, "error": src}), 502
 
-    # Chỉ giữ bàn có lịch sử
     tables = [t for t in tables if len(_seq(t.get("result", ""))) > 0]
 
     table_q = _get_table_query()
@@ -1743,17 +1779,20 @@ def api_dudoan():
         p = _predict_for_seq(seq)
         if not p:
             du_doan = conf = prob_b = prob_p = None
+            lot = None
         else:
             du_doan = "BANKER" if p["rec"] == "B" else "PLAYER"
             conf = _round(p["conf"] * 100)
             prob_b = _round(p["probB"] * 100)
             prob_p = _round(p["probP"] * 100)
+            lot = _lot_payload(p.get("tie"))  # NEW
 
         out.append({
             "table": t.get("table"), "result": t.get("result", ""),
             "shoeId": t.get("shoeId", ""), "round": t.get("round", ""),
             "history_length": len(seq), "du_doan": du_doan,
             "confidence": conf, "probB": prob_b, "probP": prob_p,
+            "lot": lot,  # NEW
         })
 
     return _json_response({"success": True, "source": src, "count": len(out), "data": out})
@@ -1830,6 +1869,7 @@ def api_thongke():
             "chuỗi_đúng_max": hist["max_win_streak"],
             "mốc_banker": f"{hist['banker_hits']}/{hist['banker_total']}",
             "next_prediction": hist["next_prediction"],
+            "lot": hist["lot"],  # NEW
             "hands": hist["hands"],
         })
 
