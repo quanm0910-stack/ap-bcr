@@ -21,7 +21,7 @@ from predictor import SmartBCRPredictor, backtest  # noqa: F401
 
 TABLES_URL = os.environ.get(
     "BCR_TABLES_URL",
-    "https://tongkhoapi.tiendathoctrade.workers.dev/v1/s/mj5TmTD8RVtkwQmH?id=se"
+    "https://bcrsexy.onrender.com/api/baccarat"
 ).strip()
 
 WINDOW_SIZE = max(1, int(os.environ.get("BCR_WINDOW", "15")))
