@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 BCR Baccarat Predictor API — Neo-Brutalism Grid UI + Picture-in-Picture (PiP)
++ Thuật toán bắt hòa (BCR) — trường JSON "lot"
 """
 
 import os
@@ -81,7 +82,6 @@ def _normalize_table_item(item):
     if tbl is None or str(tbl).strip() == "":
         return None
 
-    # Bỏ qua bàn đang bảo trì hoặc không có dữ liệu lịch sử
     status_raw = str(item.get("status", "")).lower().strip()
     if status_raw in ("maintenance", "offline", "closed", "disabled", "inactive"):
         return None
@@ -89,7 +89,6 @@ def _normalize_table_item(item):
     raw_res = str(item.get("result", "")).upper()
     res_str = "".join([c for c in raw_res if c in ("B", "P", "T")])
 
-    # Bàn không có lịch sử thì bỏ qua
     if not res_str:
         return None
 
@@ -168,10 +167,8 @@ def _round(x, n=2):
         return x
 
 
-# ===== NEW: chuẩn hoá tín hiệu lót Hòa cho JSON =====
 def _lot_payload(tie_warning):
-    """Chuẩn hoá tie_warning thành payload JSON gọn cho client.
-    Trả về None nếu không có tín hiệu."""
+    """Chuẩn hoá tie_warning thành payload JSON gọn cho client."""
     if not tie_warning:
         return None
     conf = int(tie_warning.get("confidence", 0))
@@ -182,7 +179,6 @@ def _lot_payload(tie_warning):
         "signals": tie_warning.get("signals", []),
         "goi_y": f"Lót Hòa {conf}%",
     }
-# ===== END NEW =====
 
 
 def _predict_for_seq(seq, window_size=WINDOW_SIZE):
@@ -226,7 +222,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
             "accuracy": 0, "banker_hits": 0, "banker_total": 0,
             "max_win_streak": 0, "max_lose_streak": 0, "recent_14": [],
             "full_seq": [], "next_prediction": None, "hands": [],
-            "lot": None,  # NEW
+            "lot": None,
         }
 
     pred = SmartBCRPredictor(window_size=window_size)
@@ -275,7 +271,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
             "conf": _round(out["conf"] * 100),
             "probB": _round(out["probB"] * 100),
             "probP": _round(out["probP"] * 100),
-            "lot": _lot_payload(out.get("tie")),  # NEW
+            "lot": _lot_payload(out.get("tie")),
         })
         pred.add_result(actual)
 
@@ -290,7 +286,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
             "conf": _round(next_pred["conf"] * 100),
             "probB": _round(next_pred["probB"] * 100),
             "probP": _round(next_pred["probP"] * 100),
-            "lot": _lot_payload(next_pred.get("tie")),  # NEW
+            "lot": _lot_payload(next_pred.get("tie")),
         }
 
     return {
@@ -302,7 +298,7 @@ def _history_for_seq(seq, window_size=WINDOW_SIZE):
         "recent_14": seq[-14:], "full_seq": seq,
         "next_prediction": next_pred_obj,
         "hands": hands,
-        "lot": _lot_payload(next_pred.get("tie")) if next_pred else None,  # NEW
+        "lot": _lot_payload(next_pred.get("tie")) if next_pred else None,
     }
 
 
@@ -717,7 +713,7 @@ button,input,select{font:inherit;color:inherit}
 .next-chip.B{background:var(--red)}
 .next-chip.P{background:var(--blue)}
 
-/* NEW: badge lót Hòa */
+/* Badge lót Hòa (card + modal) */
 .tie-chip{
   padding:2px 7px;
   border:1.5px solid #0d0d0d;
@@ -726,6 +722,10 @@ button,input,select{font:inherit;color:inherit}
   background:#ffde59;
   color:#0d0d0d;
   box-shadow:1px 1px 0 #0d0d0d;
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  white-space:nowrap;
 }
 
 /* CARD FOOTER BUTTONS */
@@ -829,6 +829,39 @@ button,input,select{font:inherit;color:inherit}
 .pip-pred-box.P{background:#ff4d79}
 .pip-pred-box.B{background:#ef4444}
 .pip-pred-box.WAIT{background:#6b7280;font-size:18px}
+
+/* Hộp lót Hòa trong PiP nổi */
+.pip-lot-box{
+  margin-top:8px;
+  padding:7px 10px;
+  background:#ffde59;
+  border:2.5px solid #0d0d0d;
+  box-shadow:3px 3px 0 #0d0d0d;
+  display:none;
+  flex-direction:column;
+  align-items:center;
+  gap:2px;
+}
+.pip-lot-box.show{display:flex}
+.pip-lot-title{
+  font-size:11px;
+  font-weight:900;
+  color:#0d0d0d;
+  letter-spacing:0.03em;
+}
+.pip-lot-main{
+  font-size:17px;
+  font-weight:900;
+  color:#0d0d0d;
+  line-height:1.1;
+}
+.pip-lot-reason{
+  font-size:10.5px;
+  font-weight:700;
+  color:#854d0e;
+  font-style:italic;
+}
+
 .pip-sub-controls{
   margin-top:9px;
   display:flex;
@@ -1033,6 +1066,14 @@ button,input,select{font:inherit;color:inherit}
   <div class="pip-body">
     <div class="pip-round" id="pipRoundText">Phiên 1</div>
     <div class="pip-pred-box P" id="pipPredBox">Player</div>
+
+    <!-- Hộp lót Hòa (hiện khi có tín hiệu) -->
+    <div class="pip-lot-box" id="pipLotBox">
+      <div class="pip-lot-title">🟡 TÍN HIỆU LÓT HÒA</div>
+      <div class="pip-lot-main" id="pipLotMain">20%</div>
+      <div class="pip-lot-reason" id="pipLotReason">Cầu 123</div>
+    </div>
+
     <div class="pip-sub-controls">
       <select class="pip-select" id="pipTableSelect" onchange="switchPiPTable(this.value)"></select>
       <button class="pip-os-btn" onclick="launchNativeSystemPiP()" title="Thu nhỏ ra ngoài màn hình điện thoại">Nổi ngoài app ↗</button>
@@ -1041,7 +1082,7 @@ button,input,select{font:inherit;color:inherit}
 </div>
 
 <!-- Hidden Canvas + Video -->
-<canvas id="pipCanvas" width="480" height="290" style="display:none"></canvas>
+<canvas id="pipCanvas" width="480" height="340" style="display:none"></canvas>
 <video id="pipVideo" muted playsinline style="display:none"></video>
 
 <!-- MODAL CHI TIẾT BÀN -->
@@ -1240,7 +1281,6 @@ function renderGrid() {
       ? `<span class="next-chip ${np.code}">Tay tới: ${np.code === 'B' ? 'BANKER' : 'PLAYER'} ${np.conf}%</span>`
       : `<span style="font-size:10.5px">Chờ tín hiệu</span>`;
 
-    // NEW: badge lót Hòa
     const lotBadge = t.lot
       ? `<span class="tie-chip" title="${t.lot.reason}">🟡 Lót Hòa ${t.lot.confidence}%</span>`
       : '';
@@ -1349,10 +1389,24 @@ function syncPiPUI() {
     box.textContent = 'Đang phân tích...';
   }
 
+  /* Hộp lót Hòa trong PiP nổi */
+  const lotBox = $('pipLotBox');
+  if (t.lot) {
+    lotBox.classList.add('show');
+    $('pipLotMain').textContent = `${t.lot.confidence}%`;
+    const reasonShort = (t.lot.reason || '').replace(/^Cầu\s+\d+\s*/i, '').trim();
+    $('pipLotReason').textContent = reasonShort || t.lot.code || '';
+    lotBox.title = t.lot.reason || '';
+  } else {
+    lotBox.classList.remove('show');
+  }
+
+  /* Document PiP nếu đang mở */
   if (docPipWin && !docPipWin.closed) {
     const dTbl = docPipWin.document.getElementById('dPipTbl');
     const dRnd = docPipWin.document.getElementById('dPipRnd');
     const dBox = docPipWin.document.getElementById('dPipBox');
+    const dLot = docPipWin.document.getElementById('dPipLot');
     if (dTbl) dTbl.textContent = tblUpper;
     if (dRnd) dRnd.textContent = `Phiên ${nextRound}`;
     if (dBox) {
@@ -1362,6 +1416,14 @@ function syncPiPUI() {
       } else {
         dBox.textContent = 'Chờ tín hiệu';
         dBox.style.background = '#6b7280';
+      }
+    }
+    if (dLot) {
+      if (t.lot) {
+        dLot.style.display = 'block';
+        dLot.textContent = `🟡 Lót Hòa ${t.lot.confidence}%`;
+      } else {
+        dLot.style.display = 'none';
       }
     }
   }
@@ -1455,6 +1517,23 @@ function drawPiPCanvasFrame() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, W / 2, boxY + boxH / 2 + 2);
+
+  /* Vẽ hộp lót Hòa lên canvas nếu có tín hiệu */
+  if (t && t.lot) {
+    const lotY = boxY + boxH + 12;
+    const lotH = 38;
+    ctx.fillStyle = '#ffde59';
+    ctx.fillRect(boxX, lotY, boxW, lotH);
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#0d0d0d';
+    ctx.strokeRect(boxX, lotY, boxW, lotH);
+
+    ctx.fillStyle = '#0d0d0d';
+    ctx.font = '900 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`🟡 Lót Hòa ${t.lot.confidence}%`, W / 2, lotY + lotH / 2 + 1);
+  }
 }
 
 async function launchNativeSystemPiP() {
@@ -1465,7 +1544,7 @@ async function launchNativeSystemPiP() {
     try {
       docPipWin = await window.documentPictureInPicture.requestWindow({
         width: 270,
-        height: 185,
+        height: 220,
       });
       const tblUpper = String(t.table).toUpperCase();
       const nextRound = Number(t.round || t.totalHands || 0) + 1;
@@ -1480,14 +1559,16 @@ async function launchNativeSystemPiP() {
           .top{background:#ffde59;border-bottom:3px solid #0d0d0d;padding:7px 12px;display:flex;justify-content:space-between;align-items:center}
           .top b{font-size:16px;font-weight:900}
           .live{background:#22c55e;border:2px solid #0d0d0d;padding:2px 8px;font-size:11px;font-weight:900}
-          .main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px}
-          .rnd{font-size:15px;font-weight:900;margin-bottom:8px}
-          .box{width:100%;padding:12px;border:3px solid #0d0d0d;background:${sideBg};color:#fff;font-size:28px;font-weight:900;text-align:center}
+          .main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:8px 12px;gap:6px}
+          .rnd{font-size:14px;font-weight:900}
+          .box{width:100%;padding:10px;border:3px solid #0d0d0d;background:${sideBg};color:#fff;font-size:24px;font-weight:900;text-align:center}
+          .lot{display:${t.lot ? 'block' : 'none'};width:100%;padding:6px 10px;background:#ffde59;border:2.5px solid #0d0d0d;font-size:13px;font-weight:900;text-align:center;color:#0d0d0d}
         </style>
         <div class="top"><b id="dPipTbl">${tblUpper}</b><span class="live">Trực tiếp</span></div>
         <div class="main">
           <div class="rnd" id="dPipRnd">Phiên ${nextRound}</div>
           <div class="box" id="dPipBox">${sideTxt}</div>
+          <div class="lot" id="dPipLot">${t.lot ? `🟡 Lót Hòa ${t.lot.confidence}%` : ''}</div>
         </div>
       `;
       return;
@@ -1617,7 +1698,7 @@ async function loadAllTables(force = false) {
             code: item.du_doan === 'BANKER' ? 'B' : 'P',
             conf: item.confidence
           } : null),
-          // NEW: lót Hòa từ API (ưu tiên thongke, fallback dudoan)
+          /* lót Hòa: ưu tiên thongke, fallback dudoan */
           lot: st.lot || item.lot || null,
           hands: handsAll
         };
@@ -1785,14 +1866,14 @@ def api_dudoan():
             conf = _round(p["conf"] * 100)
             prob_b = _round(p["probB"] * 100)
             prob_p = _round(p["probP"] * 100)
-            lot = _lot_payload(p.get("tie"))  # NEW
+            lot = _lot_payload(p.get("tie"))
 
         out.append({
             "table": t.get("table"), "result": t.get("result", ""),
             "shoeId": t.get("shoeId", ""), "round": t.get("round", ""),
             "history_length": len(seq), "du_doan": du_doan,
             "confidence": conf, "probB": prob_b, "probP": prob_p,
-            "lot": lot,  # NEW
+            "lot": lot,
         })
 
     return _json_response({"success": True, "source": src, "count": len(out), "data": out})
@@ -1869,7 +1950,7 @@ def api_thongke():
             "chuỗi_đúng_max": hist["max_win_streak"],
             "mốc_banker": f"{hist['banker_hits']}/{hist['banker_total']}",
             "next_prediction": hist["next_prediction"],
-            "lot": hist["lot"],  # NEW
+            "lot": hist["lot"],
             "hands": hist["hands"],
         })
 
