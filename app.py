@@ -1081,9 +1081,9 @@ button,input,select{font:inherit;color:inherit}
   </div>
 </div>
 
-<!-- Hidden Canvas + Video -->
-<canvas id="pipCanvas" width="480" height="340" style="display:none"></canvas>
-<video id="pipVideo" muted playsinline style="display:none"></video>
+<!-- Canvas + Video (không dùng display:none để iOS Safari cho phép bật PiP) -->
+<canvas id="pipCanvas" width="480" height="340" style="position:fixed;left:-9999px;top:-9999px;width:240px;height:170px;pointer-events:none"></canvas>
+<video id="pipVideo" muted playsinline autoplay webkit-playsinline style="position:fixed;right:2px;bottom:2px;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1"></video>
 
 <!-- MODAL CHI TIẾT BÀN -->
 <div class="modal-backdrop" id="detailModal" onclick="if(event.target===this)closeDetailModal()">
@@ -1437,6 +1437,9 @@ function openPiPForTable(tableId) {
 
   $('pipFloatWidget').classList.add('show');
   syncPiPUI();
+  if (!pipCanvasInterval) {
+    pipCanvasInterval = setInterval(drawPiPCanvasFrame, 500);
+  }
 }
 
 function closeInAppPiP() {
@@ -1544,13 +1547,16 @@ async function launchNativeSystemPiP() {
     try {
       docPipWin = await window.documentPictureInPicture.requestWindow({
         width: 270,
-        height: 220,
+        height: 240,
       });
       const tblUpper = String(t.table).toUpperCase();
       const nextRound = Number(t.round || t.totalHands || 0) + 1;
       const np = t.next_prediction;
       const sideTxt = np ? (np.code === 'B' ? 'Banker' : 'Player') : 'Chờ cầu';
       const sideBg = np ? (np.code === 'B' ? '#ef4444' : '#ff4d79') : '#6b7280';
+      const optsHtml = allTablesData.map(item =>
+        `<option value="${item.table}" ${String(item.table).toUpperCase() === tblUpper ? 'selected' : ''}>Bàn ${String(item.table).toUpperCase()}</option>`
+      ).join('');
 
       docPipWin.document.body.innerHTML = `
         <style>
@@ -1563,37 +1569,57 @@ async function launchNativeSystemPiP() {
           .rnd{font-size:14px;font-weight:900}
           .box{width:100%;padding:10px;border:3px solid #0d0d0d;background:${sideBg};color:#fff;font-size:24px;font-weight:900;text-align:center}
           .lot{display:${t.lot ? 'block' : 'none'};width:100%;padding:6px 10px;background:#ffde59;border:2.5px solid #0d0d0d;font-size:13px;font-weight:900;text-align:center;color:#0d0d0d}
+          select{width:100%;padding:5px 8px;border:2px solid #0d0d0d;font-weight:800;background:#f8fafc}
         </style>
         <div class="top"><b id="dPipTbl">${tblUpper}</b><span class="live">Trực tiếp</span></div>
         <div class="main">
           <div class="rnd" id="dPipRnd">Phiên ${nextRound}</div>
           <div class="box" id="dPipBox">${sideTxt}</div>
           <div class="lot" id="dPipLot">${t.lot ? `🟡 Lót Hòa ${t.lot.confidence}%` : ''}</div>
+          <select id="dPipSel">${optsHtml}</select>
         </div>
       `;
+      const sel = docPipWin.document.getElementById('dPipSel');
+      if (sel) sel.addEventListener('change', e => switchPiPTable(e.target.value));
       return;
     } catch (_) {}
   }
 
   try {
+    const canvas = $('pipCanvas');
+    const video = $('pipVideo');
+
     drawPiPCanvasFrame();
     if (!pipCanvasInterval) {
-      pipCanvasInterval = setInterval(drawPiPCanvasFrame, 1000);
+      pipCanvasInterval = setInterval(drawPiPCanvasFrame, 500);
     }
-    const video = $('pipVideo');
+
     if (!video.srcObject) {
-      video.srcObject = $('pipCanvas').captureStream(10);
+      const stream = canvas.captureStream ? canvas.captureStream(15) : canvas.mozCaptureStream(15);
+      video.srcObject = stream;
     }
+
     await video.play();
-    if (document.pictureInPictureElement) {
+
+    if (video.readyState < 1) {
+      await new Promise(resolve => {
+        video.onloadedmetadata = () => resolve();
+        setTimeout(resolve, 400);
+      });
+    }
+
+    if (typeof video.webkitSetPresentationMode === 'function') {
+      const mode = video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture';
+      video.webkitSetPresentationMode(mode);
+    } else if (document.pictureInPictureElement) {
       await document.exitPictureInPicture();
-    } else if (video.requestPictureInPicture) {
+    } else if (typeof video.requestPictureInPicture === 'function') {
       await video.requestPictureInPicture();
     } else {
-      alert('Trình duyệt của bạn đang dùng chế độ PiP nổi trực tiếp trên trang!');
+      alert('Trình duyệt iOS này chưa bật PiP. Hãy mở trang bằng Safari gốc (iOS 15+).');
     }
   } catch (e) {
-    alert('Đang sử dụng cửa sổ PiP nổi trực tiếp trên màn hình (kéo thả được).');
+    alert('Không bật được PiP ngoài app: ' + (e && e.message ? e.message : 'Hãy bấm lại lần nữa trên Safari'));
   }
 }
 
