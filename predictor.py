@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """SmartBCRPredictor - Bộ nhận diện cầu & quy tắc theo ttbcr.txt
-   + Thuật toán bắt hòa (BCR Baccarat) - detect_tie_warning
+   + Thuật toán bắt hòa (BCR) - detect_tie_warning (bản siết tín hiệu mạnh)
 """
 
 
@@ -13,6 +13,7 @@ class SmartBCRPredictor:
         self.prediction_log = []
         self.last_signals = []
         self.last_tie_warning = None
+        self._last_tie_key = None          # chống báo lặp cùng một cầu
         self.weights = {
             "markov": 0.20,
             "streak_road": 0.25,
@@ -41,33 +42,36 @@ class SmartBCRPredictor:
         return "P" if side == "B" else "B"
 
     # =====================================================================
-    # ===== THUẬT TOÁN BẮT HÒA (BCR) - detect_tie_warning ================
+    # ===== THUẬT TOÁN BẮT HÒA (BCR) - BẢN SIẾT TÍN HIỆU MẠNH ============
     # =====================================================================
     def detect_tie_warning(self):
         """
-        Quét chuỗi kết quả gần nhất để phát hiện 5 dạng cầu quen thuộc
-        và gợi ý 'nên lót Hòa (Tie)' kèm % tin cậy (tối đa 26%).
+        Chỉ báo lót Hòa khi gặp CẦU KHUÔN chuẩn + tín hiệu đủ mạnh + chống lặp.
         Trả về dict {code, confidence, reason, signals} hoặc None.
         """
         raw = [r for r in self.history if r in ("B", "P", "T")]
         seq_bp = "".join(r for r in raw if r in ("B", "P"))
-        if len(seq_bp) < 3:
+        if len(seq_bp) < 4:
+            self._last_tie_key = None
             return None
 
         signals = []
         best_conf = None
         best_code = None
         best_reason = None
+        best_key = None
 
-        def _add(code, conf, reason, sig):
-            nonlocal best_conf, best_code, best_reason
+        def _add(code, conf, reason, sig, key):
+            nonlocal best_conf, best_code, best_reason, best_key
             signals.append(sig)
             if best_conf is None or conf > best_conf:
                 best_conf = conf
                 best_code = code
                 best_reason = reason
+                best_key = key
 
-        # ① Cầu 123 — conf nền 20
+        # ① Cầu 123 — cầu khuôn mạnh (conf 20)
+        #    Phải khớp đủ đuôi nhịp 1-2-3 rõ ràng
         pat_123 = [
             "BPPBBBBB", "PBBPPPPP",
             "BPPBBBB", "PBBPPPP",
@@ -77,32 +81,36 @@ class SmartBCRPredictor:
         for p in pat_123:
             if seq_bp.endswith(p):
                 matched_123 = True
-                _add("cau_123", 20, f"Cầu 123 ({seq_bp[-len(p):]})", f"cau_123:{p}")
+                _add("cau_123", 20, f"Cầu 123 ({seq_bp[-len(p):]})",
+                     f"cau_123:{p}", f"123|{p}")
                 break
 
-        # ② Cầu 2112 — conf nền 19
+        # ② Cầu 2112 — cầu khuôn mạnh (conf 19)
         pat_2112 = ["PPBPBB", "BBPBPP"]
         for p in pat_2112:
             if seq_bp.endswith(p):
-                _add("cau_2112", 19, f"Cầu 2112 ({seq_bp[-len(p):]})", f"cau_2112:{p}")
+                _add("cau_2112", 19, f"Cầu 2112 ({seq_bp[-len(p):]})",
+                     f"cau_2112:{p}", f"2112|{p}")
                 break
 
-        # ③ Cầu 11 — conf nền 18
-        pat_11 = ["BPB", "PBP"]
-        for p in pat_11:
+        # ③ Cầu 11 — CHỈ nhận cầu đảo 1-1 KÉO DÀI (≥5 nhịp), không nhận BPB/PBP ngắn
+        pat_11_strong = ["BPBPB", "PBPBP"]
+        for p in pat_11_strong:
             if seq_bp.endswith(p):
-                _add("cau_11", 18, f"Cầu 11 ({seq_bp[-len(p):]})", f"cau_11:{p}")
+                _add("cau_11", 18, f"Cầu 11 dài ({seq_bp[-len(p):]})",
+                     f"cau_11:{p}", f"11|{p}")
                 break
 
-        # ④ Cầu 22 — conf nền 16 (bỏ qua nếu đã khớp Cầu 123)
+        # ④ Cầu 22 — cầu khuôn (conf 16), bỏ qua nếu đã khớp 123
         if not matched_123:
             pat_22 = ["BBPP", "PPBB"]
             for p in pat_22:
                 if seq_bp.endswith(p):
-                    _add("cau_22", 16, f"Cầu 22 ({seq_bp[-len(p):]})", f"cau_22:{p}")
+                    _add("cau_22", 16, f"Cầu 22 ({seq_bp[-len(p):]})",
+                         f"cau_22:{p}", f"22|{p}")
                     break
 
-        # ⑤ Cầu Bệt — conf nền 14 + min(streak-4, 6) = 14~20
+        # ⑤ Cầu Bệt — chỉ báo khi bệt đủ dài (streak >= 5) để tránh nhiễu
         streak = 0
         last = seq_bp[-1]
         for ch in reversed(seq_bp):
@@ -110,17 +118,30 @@ class SmartBCRPredictor:
                 streak += 1
             else:
                 break
-        if streak >= 4:
-            conf_bet = 14 + min(streak - 4, 6)
+        if streak >= 5:
+            conf_bet = 14 + min(streak - 5, 6)   # 14~20
             side_name = "B" if last == "B" else "P"
             _add("cau_bet", conf_bet,
-                 f"Cầu Bệt {side_name}×{streak} (sau tay thứ 4)",
-                 f"cau_bet:{last}x{streak}")
+                 f"Cầu Bệt {side_name}×{streak} (sau tay thứ 5)",
+                 f"cau_bet:{last}x{streak}", f"bet|{last}|{streak}")
 
+        # Không khớp cầu khuôn nào → không báo
         if best_conf is None:
+            self._last_tie_key = None
+            return None
+
+        # Siết ngưỡng tối thiểu: dưới 16% không báo
+        if best_conf < 16:
+            self._last_tie_key = None
             return None
 
         best_conf = min(best_conf, 26)
+
+        # ===== CHỐNG LẶP: cùng một key thì không báo lại =====
+        if self._last_tie_key == best_key:
+            return None
+        self._last_tie_key = best_key
+
         return {
             "code": best_code,
             "confidence": best_conf,
@@ -473,7 +494,7 @@ class SmartBCRPredictor:
         }
         self.last_signals = m_markov + m_streak + m_col + m_der + m_short
 
-        # ===== THUẬT TOÁN BẮT HÒA (BCR) =====
+        # THUẬT TOÁN BẮT HÒA (BCR) — bản siết tín hiệu mạnh
         tie_warning = self.detect_tie_warning()
         self.last_tie_warning = tie_warning
 
@@ -497,7 +518,7 @@ class SmartBCRPredictor:
             "scores": scores,
             "weights": dict(self.weights),
             "signals": list(self.last_signals),
-            "tie": tie_warning,   # dict {code, confidence, reason, signals} hoặc None
+            "tie": tie_warning,
         }
 
 
@@ -525,4 +546,4 @@ def backtest(seq, window_size=15, warmup=1):
         "total": total,
         "length": len(seq),
         "warmup": eff_warmup,
-        }
+               }
