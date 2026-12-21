@@ -1,12 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-SmartBCRPredictor - Thuật toán dự đoán ĐỒNG BỘ với crackbcrv3.html
-  • Tín hiệu gộp: bệt (sigBet) + mẫu 2..6 (sigPattern) + Markov bậc 1..3
-                  + nghiêng 20/40/80 (sigDrift)
-  • Báo "Lót Hoà" chỉ khi cầu nổi thật đậm (isStrongPattern):
-        - Bệt ≥ 5 tay liên tiếp (bỏ qua Hòa)
-        - Cầu 1-1 ≥ 6 tay luân phiên
-        - Cầu 2-2 nổi đậm (≥ 6 tay) kèm conf ≥ 68%
+SmartBCRPredictor
+  • Dự đoán B/P: thuật toán gộp tín hiệu ĐỒNG BỘ với crackbcrv3.html
+        sigBet + sigPattern(2..6) + sigMarkov(1..3) + sigDrift(20/40/80)
+  • Lót Hoà: GIỮ NGUYÊN logic gốc của bản .py
+        detect_tie_warning() với cầu 123 / 2112 / 11 dài / 22 / bệt ≥5
+        ngưỡng tối thiểu 16%, chống lặp bằng _last_tie_key
 """
 
 
@@ -19,6 +18,7 @@ class SmartBCRPredictor:
         self.prediction_log = []
         self.last_signals = []
         self.last_tie_warning = None
+        self._last_tie_key = None
 
     # ------------------------------------------------------------------
     # Quản lý lịch sử
@@ -38,9 +38,116 @@ class SmartBCRPredictor:
         for r in results:
             self.add_result(r)
 
-    # ------------------------------------------------------------------
-    # Nhóm tín hiệu (đồng bộ với crackbcrv3.html)
-    # ------------------------------------------------------------------
+    # ==================================================================
+    # THUẬT TOÁN BẮT HÒA (BCR) — GIỮ NGUYÊN BẢN GỐC .PY
+    # ==================================================================
+    def detect_tie_warning(self):
+        """
+        Chỉ báo lót Hòa khi gặp CẦU KHUÔN chuẩn + tín hiệu đủ mạnh + chống lặp.
+        Trả về dict {code, confidence, reason, signals} hoặc None.
+        """
+        raw = [r for r in self.history if r in ("B", "P", "T")]
+        seq_bp = "".join(r for r in raw if r in ("B", "P"))
+        if len(seq_bp) < 4:
+            self._last_tie_key = None
+            return None
+
+        signals = []
+        best_conf = None
+        best_code = None
+        best_reason = None
+        best_key = None
+
+        def _add(code, conf, reason, sig, key):
+            nonlocal best_conf, best_code, best_reason, best_key
+            signals.append(sig)
+            if best_conf is None or conf > best_conf:
+                best_conf = conf
+                best_code = code
+                best_reason = reason
+                best_key = key
+
+        # ① Cầu 123 — cầu khuôn mạnh (conf 20)
+        pat_123 = [
+            "BPPBBBBB", "PBBPPPPP",
+            "BPPBBBB", "PBBPPPP",
+            "BPPBBB", "PBBPPP",
+        ]
+        matched_123 = False
+        for p in pat_123:
+            if seq_bp.endswith(p):
+                matched_123 = True
+                _add("cau_123", 20, f"Cầu 123 ({seq_bp[-len(p):]})",
+                     f"cau_123:{p}", f"123|{p}")
+                break
+
+        # ② Cầu 2112 — cầu khuôn mạnh (conf 19)
+        pat_2112 = ["PPBPBB", "BBPBPP"]
+        for p in pat_2112:
+            if seq_bp.endswith(p):
+                _add("cau_2112", 19, f"Cầu 2112 ({seq_bp[-len(p):]})",
+                     f"cau_2112:{p}", f"2112|{p}")
+                break
+
+        # ③ Cầu 11 — CHỈ nhận cầu đảo 1-1 KÉO DÀI (≥5 nhịp)
+        pat_11_strong = ["BPBPB", "PBPBP"]
+        for p in pat_11_strong:
+            if seq_bp.endswith(p):
+                _add("cau_11", 18, f"Cầu 11 dài ({seq_bp[-len(p):]})",
+                     f"cau_11:{p}", f"11|{p}")
+                break
+
+        # ④ Cầu 22 — cầu khuôn (conf 16), bỏ qua nếu đã khớp 123
+        if not matched_123:
+            pat_22 = ["BBPP", "PPBB"]
+            for p in pat_22:
+                if seq_bp.endswith(p):
+                    _add("cau_22", 16, f"Cầu 22 ({seq_bp[-len(p):]})",
+                         f"cau_22:{p}", f"22|{p}")
+                    break
+
+        # ⑤ Cầu Bệt — chỉ báo khi bệt đủ dài (streak >= 5)
+        streak = 0
+        last = seq_bp[-1]
+        for ch in reversed(seq_bp):
+            if ch == last:
+                streak += 1
+            else:
+                break
+        if streak >= 5:
+            conf_bet = 14 + min(streak - 5, 6)   # 14~20
+            side_name = "B" if last == "B" else "P"
+            _add("cau_bet", conf_bet,
+                 f"Cầu Bệt {side_name}×{streak} (sau tay thứ 5)",
+                 f"cau_bet:{last}x{streak}", f"bet|{last}|{streak}")
+
+        # Không khớp cầu khuôn nào → không báo
+        if best_conf is None:
+            self._last_tie_key = None
+            return None
+
+        # Siết ngưỡng tối thiểu: dưới 16% không báo
+        if best_conf < 16:
+            self._last_tie_key = None
+            return None
+
+        best_conf = min(best_conf, 26)
+
+        # ===== CHỐNG LẶP: cùng một key thì không báo lại =====
+        if self._last_tie_key == best_key:
+            return None
+        self._last_tie_key = best_key
+
+        return {
+            "code": best_code,
+            "confidence": best_conf,
+            "reason": best_reason,
+            "signals": signals,
+        }
+
+    # ==================================================================
+    # THUẬT TOÁN DỰ ĐOÁN B/P — ĐỒNG BỘ crackbcrv3.html
+    # ==================================================================
     def _sig_bet(self, s):
         """Bệt: nếu đang bệt ≥ 3 thì bẻ sang bên kia, còn lại bám bệt."""
         if not s:
@@ -97,7 +204,7 @@ class SmartBCRPredictor:
         return {"pick": pick, "w": w, "name": f"markov{order}"}
 
     def _sig_drift(self, s, win):
-        """Độ nghiêng cục bộ: đoạn gần nhất đang lệch về bên nào thì bẻ nhẹ."""
+        """Độ nghiêng cục bộ: đoạn gần nhất lệch bên nào thì bẻ nhẹ."""
         seg = s[-win:]
         if len(seg) < max(8, win * 0.5):
             return None
@@ -109,43 +216,6 @@ class SmartBCRPredictor:
         w = min(1.5, abs(b - p) / len(seg) * 2)
         return {"pick": pick, "w": w, "name": f"nghiêng {win}"}
 
-    # ------------------------------------------------------------------
-    # Phát hiện "cầu nổi thật đậm" → báo Lót Hoà
-    # ------------------------------------------------------------------
-    def _is_strong_pattern(self, sides, conf):
-        s_no_tie = [c for c in sides if c != "T"]
-        if len(s_no_tie) < 5:
-            return False
-
-        # 1. Bệt thật đậm >= 5 tay liên tiếp
-        last = s_no_tie[-1]
-        run = 1
-        for i in range(len(s_no_tie) - 2, -1, -1):
-            if s_no_tie[i] == last:
-                run += 1
-            else:
-                break
-        if run >= 5:
-            return True
-
-        # 2. Cầu 1-1 thật đậm >= 6 tay luân phiên
-        if len(s_no_tie) >= 6:
-            tail6 = s_no_tie[-6:]
-            if all(tail6[i] != tail6[i - 1] for i in range(1, 6)):
-                return True
-
-        # 3. Cầu 2-2 nổi đậm kèm conf >= 68%
-        if conf >= 68 and len(s_no_tie) >= 6:
-            t = s_no_tie[-6:]
-            if (t[0] == t[1] and t[2] == t[3] and t[4] == t[5]
-                    and t[1] != t[2] and t[3] != t[4]):
-                return True
-
-        return False
-
-    # ------------------------------------------------------------------
-    # Gộp mọi tín hiệu → pick + conf + cờ Lót Hoà
-    # ------------------------------------------------------------------
     def _predict_next_signal(self, sides):
         s = [c for c in sides if c != "T"]
         cands = []
@@ -164,8 +234,7 @@ class SmartBCRPredictor:
 
         if not cands:
             pick = "P" if (s and s[-1] == "B") else "B"
-            return {"pick": pick, "conf": 52, "cau": "cân bằng",
-                    "lot_hoa": False, "signals": []}
+            return {"pick": pick, "conf": 52, "cau": "cân bằng", "signals": []}
 
         vB = sum(c["w"] for c in cands if c["pick"] == "B")
         vP = sum(c["w"] for c in cands if c["pick"] == "P")
@@ -177,7 +246,6 @@ class SmartBCRPredictor:
             "pick": pick,
             "conf": conf,
             "cau": top["name"],
-            "lot_hoa": self._is_strong_pattern(sides, conf),
             "signals": [c["name"] for c in cands],
         }
 
@@ -186,42 +254,41 @@ class SmartBCRPredictor:
     # ------------------------------------------------------------------
     def predict(self):
         sides = list(self.history)
-        res = self._predict_next_signal(sides)
-        rec = res["pick"]
-        prob = 0.5 + (res["conf"] / 100.0 - 0.5) * 0.9  # map conf→prob tương đối
 
-        tie_warning = None
-        if res["lot_hoa"]:
-            tie_warning = {
-                "code": "LOT_HOA",
-                "confidence": res["conf"],
-                "reason": f"Cầu nổi đậm ({res['cau']}) → báo Lót Hoà",
-                "signals": res["signals"],
-            }
+        # 1) Dự đoán B/P theo thuật toán đồng bộ HTML
+        bp_res = self._predict_next_signal(sides)
+        rec = bp_res["pick"]
+        conf = bp_res["conf"]
+        prob = 0.5 + (conf / 100.0 - 0.5) * 0.9
+        probB = prob if rec == "B" else 1.0 - prob
+        probP = 1.0 - probB
+
+        # 2) Lót Hoà: GIỮ NGUYÊN hàm gốc .py
+        tie_warning = self.detect_tie_warning()
         self.last_tie_warning = tie_warning
-        self.last_signals = res["signals"]
+        self.last_signals = bp_res["signals"]
 
         self.prediction_log.append({
             "evaluated": False, "actual": None,
-            "pick": rec, "conf": res["conf"],
+            "pick": rec, "conf": conf,
         })
 
         return {
             "rec": rec,
-            "probB": prob if rec == "B" else 1.0 - prob,
-            "probP": 1.0 - prob if rec == "B" else prob,
-            "conf": res["conf"] / 100.0,
-            "cau": res["cau"],
-            "scores": {},  # giữ key rỗng để tương thích với code gọi cũ
+            "probB": probB,
+            "probP": probP,
+            "conf": conf / 100.0,
+            "cau": bp_res["cau"],
+            "scores": {},        # giữ key rỗng để tương thích code gọi cũ
             "weights": {},
-            "signals": list(res["signals"]),
-            "tie": tie_warning,
-            "lot_hoa": res["lot_hoa"],
+            "signals": list(bp_res["signals"]),
+            "tie": tie_warning,          # {code, confidence, reason, signals} hoặc None
+            "lot_hoa": bool(tie_warning) # cờ bool tiện cho UI / API
         }
 
 
 # ----------------------------------------------------------------------
-# Backtest (giữ nguyên chữ ký để tương thích)
+# Backtest (giữ nguyên chữ ký)
 # ----------------------------------------------------------------------
 def backtest(seq, window_size=15, warmup=1):
     seq = [c for c in str(seq).upper() if c in ("B", "P", "T")]
